@@ -27,9 +27,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.environ.get("CRAFTLAND_DATA_DIR", BASE_DIR)
 os.makedirs(DATA_DIR, exist_ok=True)
-SUPABASE_URL = os.environ.get("SUPABASE_URL", "").rstrip("/")
-SUPABASE_SERVICE_ROLE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")
-SUPABASE_TABLE = os.environ.get("SUPABASE_ACCOUNTS_TABLE", "craftland_accounts")
+SUPABASE_URL = os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
+SUPABASE_SERVICE_ROLE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+SUPABASE_TABLE = os.environ.get("SUPABASE_ACCOUNTS_TABLE", "").strip() or "craftland_accounts_railway2"
 if bool(SUPABASE_URL) != bool(SUPABASE_SERVICE_ROLE_KEY):
     raise RuntimeError("Set both SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY, or leave both unset.")
 SUPABASE_ENABLED = bool(SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY)
@@ -1697,7 +1697,7 @@ def main():
     server = ReusableThreadingHTTPServer((args.host, args.port), UIHandler)
     local_ip = get_local_ip()
     print(f"[+] Environment: {env} | uvloop: {'ON' if HAS_UVLOOP else 'OFF'}")
-    print(f"[+] Login: {AUTH_USER} / {AUTH_PASS}")
+    print(f"[+] Login enabled for user: {AUTH_USER}")
     print(f"[+] Local URL:   http://127.0.0.1:{args.port}")
     if args.host == "0.0.0.0":
         print(f"[+] Network URL: http://{local_ip}:{args.port}")
