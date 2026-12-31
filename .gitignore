@@ -1,0 +1,13 @@
+.env
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+accounts.json
+proxies.txt
+banned_uids.json
+likes_stats.json
+maps_progress.json
+20MATCHES_IDS.json
+maps_run.log
+maps_runner.pid

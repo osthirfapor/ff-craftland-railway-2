@@ -1,0 +1,36 @@
+# Railway hosting
+
+## First GitHub upload
+
+1. Create an empty repository on GitHub.
+2. Open Command Prompt in this project folder and run the commands shown by `update_github.bat` on its first run, replacing `YOUR_GITHUB_REPOSITORY_URL` with your repository URL. Sign in to GitHub when Git prompts you.
+3. In Railway, create a project from that GitHub repository. Railway detects `railway.json` and starts the web server on its assigned port.
+4. In Railway service settings, add a Volume mounted at `/data`. Set `CRAFTLAND_DATA_DIR=/data` in Variables. This keeps uploaded accounts and counters across redeploys.
+5. Set `CRAFTLAND_USER` and `CRAFTLAND_PASS` in Railway Variables to private, strong values. The server will not start on Railway until `CRAFTLAND_PASS` is set.
+6. Generate a public Railway domain in the service's Networking settings.
+
+By default, uploads are written to `CRAFTLAND_DATA_DIR/accounts.json`; a mounted `/data` Volume keeps that file through redeploys. Supabase can be used instead so account data is stored in the database and loaded again at app startup.
+
+## Supabase account storage
+
+1. Create a Supabase project and open its SQL Editor.
+2. Run the SQL in `supabase_schema.sql` once. It creates a private `craftland_accounts` table with row-level security enabled and no public policies.
+3. In Railway service Variables, set `SUPABASE_URL` to the project URL and `SUPABASE_SERVICE_ROLE_KEY` to the server-side service role key. Keep this key private; never put it in GitHub or browser code. `SUPABASE_ACCOUNTS_TABLE` defaults to `craftland_accounts`.
+4. Redeploy the Railway app. On startup it loads accounts from Supabase. Bulk uploads save new account rows there; banned-account and Delete All actions also update the database. If Supabase variables are absent, the app uses the JSON file store.
+
+When enabling Supabase for an app that already has accounts in the JSON file, upload the account JSON/TXT once after setting the variables. Supabase becomes the source for the account list on subsequent starts.
+
+After setup, run `update_github.bat` to commit and push changes. Railway deploys pushes automatically when its GitHub service is connected.
+
+The `.gitignore` excludes `accounts.json`, `proxies.txt`, and runtime data so credentials and account lists are not uploaded. Upload account data through the app after the `/data` volume is mounted.
+
+## Local Windows run
+
+Run `run_ui.bat`, or use:
+
+```bat
+cd /d "C:\Users\Admin\Downloads\MIDX_EMPIRE_PROXY_BOT\CHINNU_CRATLAND_ALL2\CHINNU_CRATLAND_ALL2"
+python ui_server.py --host 127.0.0.1 --port 8765
+```
+
+`requirements.txt` has no pinned versions, so Railway installs the listed packages during build.
