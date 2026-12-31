@@ -14,9 +14,9 @@ By default, uploads are written to `CRAFTLAND_DATA_DIR/accounts.json`; a mounted
 ## Supabase account storage
 
 1. Create a Supabase project and open its SQL Editor.
-2. Run the SQL in `supabase_schema.sql` once. It creates a private `craftland_accounts` table with row-level security enabled and no public policies.
-3. In Railway service Variables, set `SUPABASE_URL` to the project URL and `SUPABASE_SERVICE_ROLE_KEY` to the server-side service role key. Keep this key private; never put it in GitHub or browser code. `SUPABASE_ACCOUNTS_TABLE` defaults to `craftland_accounts`.
-4. Redeploy the Railway app. On startup it loads accounts from Supabase. Bulk uploads save new account rows there; banned-account and Delete All actions also update the database. If Supabase variables are absent, the app uses the JSON file store.
+2. Run the SQL in `supabase_schema.sql` once. It creates a private `craftland_accounts_railway2` table with row-level security enabled and no public policies. This table keeps Railway-2 accounts separate from other apps using the same Supabase project.
+3. In Railway service Variables, set `SUPABASE_URL` to the same Supabase project URL and `SUPABASE_SERVICE_ROLE_KEY` to the server-side service role key. Keep this key private; never put it in GitHub or browser code. Set `SUPABASE_ACCOUNTS_TABLE=craftland_accounts_railway2`.
+4. Redeploy the Railway app. On startup it loads accounts from `craftland_accounts_railway2`. Bulk uploads save new account rows there; banned-account and Delete All actions also update that table. If Supabase variables are absent, the app uses the JSON file store.
 
 When enabling Supabase for an app that already has accounts in the JSON file, upload the account JSON/TXT once after setting the variables. Supabase becomes the source for the account list on subsequent starts.
 
