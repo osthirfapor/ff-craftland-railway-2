@@ -29,7 +29,7 @@ The `.gitignore` excludes `accounts.json`, `proxies.txt`, and runtime data so cr
 Run `run_ui.bat`, or use:
 
 ```bat
-cd /d "C:\Users\Admin\Downloads\MIDX_EMPIRE_PROXY_BOT\CHINNU_CRATLAND_ALL2\CHINNU_CRATLAND_ALL2"
+cd /d "C:\Users\Admin\Downloads\MIDX_EMPIRE_PROXY_BOT\CHINNU_CRATLAND_ALL2\ff-craftland-railway-2"
 python ui_server.py --host 127.0.0.1 --port 8765
 ```
 
