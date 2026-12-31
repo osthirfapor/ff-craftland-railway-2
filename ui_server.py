@@ -27,8 +27,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.environ.get("CRAFTLAND_DATA_DIR", BASE_DIR)
 os.makedirs(DATA_DIR, exist_ok=True)
-SUPABASE_URL = os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
 SUPABASE_SERVICE_ROLE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+_SUPABASE_URL_CONFIG = os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
+_SUPABASE_URL_PLACEHOLDERS = {"https://YOUR_PROJECT.supabase.co", "https://your-project.supabase.co"}
+SUPABASE_URL = _SUPABASE_URL_CONFIG
+if (not _SUPABASE_URL_CONFIG or _SUPABASE_URL_CONFIG in _SUPABASE_URL_PLACEHOLDERS) and SUPABASE_SERVICE_ROLE_KEY:
+    # The Railway-2 clone is intentionally bound to the existing Supabase project.
+    SUPABASE_URL = "https://qsyrmqdyqdjunvirmgaw.supabase.co"
 SUPABASE_TABLE = os.environ.get("SUPABASE_ACCOUNTS_TABLE", "").strip() or "craftland_accounts_railway2"
 if bool(SUPABASE_URL) != bool(SUPABASE_SERVICE_ROLE_KEY):
     raise RuntimeError("Set both SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY, or leave both unset.")
