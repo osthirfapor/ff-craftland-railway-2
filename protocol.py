@@ -1078,6 +1078,8 @@ def proxy_for(uid):
         if env.lower() in ("direct", "none", "off", "0", "false"):
             return None
         return env
+    if (os.environ.get("MIDX_USE_PROXIES") or "").strip().lower() not in ("1", "true", "yes"):
+        return None
     if (os.environ.get("MIDX_NO_PROXY") or "").strip().lower() not in ("", "0", "false"):
         return None
     if proxy_pool_disabled():
@@ -1143,6 +1145,18 @@ def note_proxy_failure(proxy=None):
 def proxy_pool_disabled() -> bool:
     with _PROXY_FAIL["lock"]:
         return _PROXY_FAIL["disabled"]
+
+
+def reload_proxy_pool():
+    """Reload proxies.txt and clear cached/dead/failsafe proxy state."""
+    with _PROXY_POOL["lock"]:
+        _PROXY_POOL["list"] = None
+        _PROXY_POOL["assigned"].clear()
+        _PROXY_POOL.setdefault("dead", set()).clear()
+    with _PROXY_FAIL["lock"]:
+        _PROXY_FAIL["n"] = 0
+        _PROXY_FAIL["disabled"] = False
+    return _load_proxy_pool()
 
 
 def _proxies(proxy):
@@ -1603,6 +1617,19 @@ def _workshop_headers(jwt, host=None):
 
 
 _WORKSHOP_AUTHOR_CACHE = {"ts": 0.0, "map": {}}
+_WORKSHOP_CODE6_CACHE = {}
+_WORKSHOP_TLS = threading.local()
+
+
+def _workshop_session():
+    sess = getattr(_WORKSHOP_TLS, "sess", None)
+    if sess is None:
+        sess = requests.Session()
+        adapter = requests.adapters.HTTPAdapter(pool_connections=32, pool_maxsize=64)
+        sess.mount("https://", adapter)
+        sess.mount("http://", adapter)
+        _WORKSHOP_TLS.sess = sess
+    return sess
 
 
 def _workshop_post(jwt, path, fields):
@@ -1681,9 +1708,14 @@ def send_workshop_like(jwt, workshop_code, proxy=None, timeout=30, client_base=N
         bare = bare[8:].strip()
     bare = bare.split("/")[0].strip()
     if len(bare) == 6:
-        ent = _workshop_search(jwt, bare)
-        if ent and ent.get(56):
-            bare = str(ent[56])
+        ck = bare.upper()
+        if ck in _WORKSHOP_CODE6_CACHE:
+            bare = _WORKSHOP_CODE6_CACHE[ck]
+        else:
+            ent = _workshop_search(jwt, bare)
+            if ent and ent.get(56):
+                bare = str(ent[56])
+                _WORKSHOP_CODE6_CACHE[ck] = bare
     fields = {1: bare}
     proto = _serialize(fields)
     hosts = []
@@ -1694,16 +1726,17 @@ def send_workshop_like(jwt, workshop_code, proxy=None, timeout=30, client_base=N
     if GETLOGIN_HOST not in hosts:
         hosts.append(GETLOGIN_HOST)
     r = None
+    sess = _workshop_session()
     for target_host in hosts:
         for key_idx in range(len(BODY_KEYS)):
-            r = requests.post(
+            r = sess.post(
                 f"https://{target_host}/SendWorkshopLike",
                 headers=_workshop_headers(jwt, host=target_host),
                 data=encrypt_body(proto, key_idx),
                 proxies=_proxies(proxy), timeout=timeout, verify=False)
             if r.status_code == 200:
                 return {"status": r.status_code, "fields": sorted(parse_proto(r.content).keys())}
-            if r.status_code == 401:
+            if r.status_code in (400, 401, 403, 429):
                 break
     if r is None or r.status_code != 200:
         import re as _re

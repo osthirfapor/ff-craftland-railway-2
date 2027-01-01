@@ -19,6 +19,7 @@ import secrets
 import socket
 import threading
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 
 from constants import (
@@ -76,6 +77,10 @@ class GlobalState:
         self.joined = 0
         self.pending = 0
         self.attempts = 0
+        self.ok_count = 0
+        self.fail_count = 0
+        self._ok_ts = deque()
+        self._fail_ts = deque()
         self.lock = asyncio.Lock()
         self.stop = asyncio.Event()
         # Ek time pe login/phase-2 ki limit — 1000+ IDs ek saath login
@@ -109,6 +114,11 @@ class GlobalState:
             if self.joined >= self.max:
                 return False
             self.joined += 1
+            self.ok_count += 1
+            now = time.monotonic()
+            self._ok_ts.append(now)
+            while self._ok_ts and now - self._ok_ts[0] > 5.0:
+                self._ok_ts.popleft()
             return True
 
     async def release_join(self):
@@ -120,6 +130,19 @@ class GlobalState:
         async with self.lock:
             if self.pending > 0:
                 self.pending -= 1
+            self.fail_count += 1
+            now = time.monotonic()
+            self._fail_ts.append(now)
+            while self._fail_ts and now - self._fail_ts[0] > 5.0:
+                self._fail_ts.popleft()
+
+    def rates(self):
+        now = time.monotonic()
+        while self._ok_ts and now - self._ok_ts[0] > 5.0:
+            self._ok_ts.popleft()
+        while self._fail_ts and now - self._fail_ts[0] > 5.0:
+            self._fail_ts.popleft()
+        return self.ok_count, self.fail_count, round(len(self._ok_ts) / 5.0, 1), round(len(self._fail_ts) / 5.0, 1)
 
     def summary(self) -> str:
         return f"{self.joined}/{self.max} joined · {self.attempts} attempts"
@@ -228,13 +251,21 @@ def phase1_build_match_start(map_code: str) -> bytes:
 #             (TCP is closed before return; only UDP info kept)
 # ═══════════════════════════════════════════════════════════════════════
 
+try:
+    _LOGIN_WORKERS = max(16, int(os.environ.get("CRAFTLAND_LOGIN_WORKERS", "50")))
+except ValueError:
+    _LOGIN_WORKERS = 50
+_LOGIN_EXECUTOR = ThreadPoolExecutor(max_workers=_LOGIN_WORKERS, thread_name_prefix="login")
+
+
 async def phase2_send_and_wait(uid: str, pwd: str, raw_match_start: bytes,
                                region: str = None):
     _proxy = None
     try:
         from protocol import proxy_for
         _proxy = proxy_for(uid)
-        s = await asyncio.to_thread(login, uid, pwd, region, _proxy)
+        loop = asyncio.get_running_loop()
+        s = await loop.run_in_executor(_LOGIN_EXECUTOR, login, uid, pwd, region, _proxy)
     except Exception as e:
         _em = str(e).lower()
         if _proxy and ("407" in _em or "proxy" in _em or "tunnel" in _em):
@@ -571,13 +602,12 @@ class MatchSession:
             except OSError as e:
                 warn(f"{self.tag} send error: {e}")
                 return
-            h = decode_header(pkt, key, mask)
-            tx_n[0] += 1
-            # Sampling: pehle 10 packets + har 50th print karo. 1000+ bots
-            # par har packet print karne se server hang ho jata tha.
-            if tx_n[0] <= 10 or tx_n[0] % 50 == 0:
-                print(f"[{_ts()}] → {self.tag} M#{self.uid} {label:<20} "
-                      f"({len(pkt):>3}B) {_hs(h) if h else ''}", flush=True)
+            if PKT_DEBUG:
+                h = decode_header(pkt, key, mask)
+                tx_n[0] += 1
+                if tx_n[0] <= 10 or tx_n[0] % 50 == 0:
+                    print(f"[{_ts()}] → {self.tag} M#{self.uid} {label:<20} "
+                          f"({len(pkt):>3}B) {_hs(h) if h else ''}", flush=True)
 
         rx_err = [0]
 
@@ -615,13 +645,15 @@ class MatchSession:
         async def handle(data):
             h = decode_header(data, key, mask)
             if not h:
-                print(f"[{_ts()}] ← {self.tag} M#{self.uid} <bad> {len(data)}B",
-                      flush=True)
+                if PKT_DEBUG:
+                    print(f"[{_ts()}] ← {self.tag} M#{self.uid} <bad> {len(data)}B",
+                          flush=True)
                 return None
 
-            rx_n[0] += 1
-            if rx_n[0] <= 10 or rx_n[0] % 50 == 0:
-                print(f"[{_ts()}] ← {self.tag} M#{self.uid} {_hs(h)}", flush=True)
+            if PKT_DEBUG:
+                rx_n[0] += 1
+                if rx_n[0] <= 10 or rx_n[0] % 50 == 0:
+                    print(f"[{_ts()}] ← {self.tag} M#{self.uid} {_hs(h)}", flush=True)
 
             if h["cmd"] == 176 and not cmd176_seen[0]:
                 plain = body_plain(h, data)
@@ -880,6 +912,8 @@ _LIKE_DEAD = set()
 
 
 def _pick_like_proxies(n=3):
+    if (os.environ.get("MIDX_USE_PROXIES") or "").strip().lower() not in ("1", "true", "yes"):
+        return []
     out = []
     with _LIKE_PROXY_LOCK:
         if not _LIKE_PROXIES:
@@ -914,7 +948,7 @@ def _send_workshop_like_blocking(jwt, code, client_base=None):
         last = None
         for proxy in candidates:
             try:
-                return send_workshop_like(jwt, code, proxy=proxy, timeout=8, client_base=client_base)
+                return send_workshop_like(jwt, code, proxy=proxy, timeout=10, client_base=client_base)
             except Exception as e:
                 last = e
                 msg = str(e)
@@ -944,20 +978,24 @@ async def _auto_workshop_like(tag, uid, match, map_code="", pwd=None):
     jwt = str((match or {}).get("jwt") or "")
     client_base = (match or {}).get("client_base")
     if not code or not jwt:
-        return False
+        return "fail"
     last = None
     loop = asyncio.get_running_loop()
-    for attempt in (1, 2):
+    for attempt in (1, 2, 3):
         try:
             await loop.run_in_executor(
                 _LIKE_EXECUTOR, _send_workshop_like_blocking, jwt, code, client_base)
             LIKE_STATS["ok"] += 1
             _save_like_stats()
             ok(f"{tag} ♥♥♥ LIKE DIYA ♥♥♥ workshop like diya · map={code} · total likes={LIKE_STATS['ok']}")
-            return True
+            return "ok"
         except Exception as e:
             last = e
-            if attempt == 1 and "401" in str(e) and pwd:
+            msg_l = str(e).lower()
+            if "already" in msg_l or "repeat" in msg_l or "liked" in msg_l:
+                info(f"{tag} already liked · map={code}")
+                return "already"
+            if attempt < 3 and "401" in msg_l and pwd:
                 try:
                     fresh = await loop.run_in_executor(
                         _LIKE_EXECUTOR, login, uid, pwd, (match or {}).get("region"), None)
@@ -967,13 +1005,15 @@ async def _auto_workshop_like(tag, uid, match, map_code="", pwd=None):
                         continue
                 except Exception:
                     pass
-            # Ek chhota immediate retry (match-end propagate hone me 1-2s lag sakta hai).
-            if attempt == 1:
-                await asyncio.sleep(1.5)
+            # Don't waste time retrying non-transient HTTP 400/403 application errors.
+            if "SendWorkshopLike HTTP 400" in str(e) or "SendWorkshopLike HTTP 403" in str(e):
+                break
+            if attempt < 3:
+                await asyncio.sleep(1.5 if attempt == 1 else 2.5)
     LIKE_STATS["fail"] += 1
     _save_like_stats()
     warn(f"{tag} workshop like fail: {str(last)[:140]}")
-    return False
+    return "fail"
 
 
 async def run_account(*, idx: int, total: int, uid: str, pwd: str,
@@ -1070,16 +1110,16 @@ async def run_account(*, idx: int, total: int, uid: str, pwd: str,
                f"({state.joined}/{state.max} in game)")
             set_account_status("in_match")
             await session.task
-            # Match khatam = ID wapas aayi. Yahan map ko workshop like.
+            # Match khatam = ID wapas aayi. Release join slot turant, phir workshop like.
             set_account_status("available")
-            liked = await _auto_workshop_like(tag, uid, match, map_code=map_code, pwd=pwd)
-            if round_callback:
-                try:
-                    round_callback(uid, map_code, bool(liked))
-                except Exception:
-                    pass
             await state.release_join()
             committed = False
+            like_status = await _auto_workshop_like(tag, uid, match, map_code=map_code, pwd=pwd)
+            if round_callback:
+                try:
+                    round_callback(uid, map_code, like_status)
+                except Exception:
+                    pass
             session = None
             completed_iters += 1
             if max_iterations > 0 and completed_iters >= max_iterations:

@@ -455,7 +455,7 @@
     .banner-stat:nth-child(2) .banner-num{color:var(--lime)}
     .banner-stat:nth-child(3) .banner-num{color:var(--cyan)}
     .banner-label{font-family:var(--mono);font-size:8px;letter-spacing:.18em;color:var(--dim);text-transform:uppercase}
-    .stat-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:12px}
+    .stat-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin-top:12px}
     .stat-card{--accent-rgb:56,232,255;position:relative;text-align:left;padding:17px 18px 15px;border-radius:16px;
       border:1px solid var(--line);background:linear-gradient(160deg,rgba(15,19,27,.8),rgba(8,10,15,.72));
       cursor:pointer;overflow:hidden;transition:transform .28s var(--ease),border-color .28s,box-shadow .28s}
@@ -656,7 +656,11 @@
     .tracker-map-metrics{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:10px}
     .tracker-map-join{color:#9be86a}
     .tracker-map-like{color:#f472b6}
+    .tracker-map-already{color:#e8d27a}
     .tracker-map-time{color:#7fdfea}
+    .tracker-rate-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;border:1px solid var(--line);border-radius:9px;background:#07090f;padding:8px 12px;font-family:var(--mono);font-size:11px}
+    .tracker-rate-ok{color:#9be86a;font-weight:700}
+    .tracker-rate-fail{color:#ff8fa3;font-weight:700}
     .tracker-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:5px 8px;border-radius:7px;background:rgba(255,255,255,.025);border:1px solid rgba(255,255,255,.05)}
     .tracker-row-id{color:var(--text);font-weight:600}
     .tracker-row-state{display:inline-flex;align-items:center;gap:6px;font-size:10.5px;white-space:nowrap}
@@ -1709,6 +1713,11 @@
           <div id="cnt-banned" class="stat-num">0</div>
           <div class="stat-sub">Launch nahi hoga</div>
         </button>
+        <div class="stat-card" title="Current map me kitni IDs complete ho chuki hain">
+          <div class="stat-top"><span class="stat-label">Used</span><span class="stat-icon"><i data-lucide="check-check"></i></span></div>
+          <div id="cnt-used" class="stat-num">0</div>
+          <div class="stat-sub">Is map me used</div>
+        </div>
       </section>
 
       <section class="workspace">
@@ -1819,6 +1828,11 @@
             <div class="panel-body" style="padding-top:14px">
               <div id="live-tracker" class="live-tracker" style="margin-top:0">
                 <div id="tracker-maps" class="tracker-maps"></div>
+                <div class="tracker-rate-bar">
+                  <span class="tracker-map-time">● Live: <b id="trk-live-now">0</b></span>
+                  <span class="tracker-rate-ok">✓ Success: <b id="trk-ok-total">0</b> · <b id="trk-ok-sec">0.0</b>/sec</span>
+                  <span class="tracker-rate-fail">✗ Fail/Error: <b id="trk-fail-total">0</b> · <b id="trk-fail-sec">0.0</b>/sec</span>
+                </div>
                 <div id="tracker-rows" class="tracker-rows">
                   <div class="log-line log-dim log-placeholder">Match start korle ekhane [idx/total·uid] ✓ live progress dekhabe...</div>
                 </div>
@@ -1933,6 +1947,7 @@
     let liveStreamAbort = null;
     let buildMismatchToastShown = false;
     let mapAccountCounts = {};
+    let lastMapUsedCount = 0;
     const EXPECTED_SERVER_BUILD = 'join-status-sync-2027-01-02-a';
     let autoSelectDone = false;
     let fleetAnimated = false;
@@ -2235,7 +2250,7 @@
       renderFleet();
     }
 
-    function updateAccountStatusCounts(list) {
+    function updateAccountStatusCounts(list, usedOverride) {
       const counts = { available: 0, in_match: 0, off: 0, banned: 0 };
       if (Array.isArray(list)) {
         for (const account of list) {
@@ -2246,6 +2261,8 @@
       } else {
         for (const status of Object.keys(counts)) counts[status] = Number(list?.[status] || 0);
       }
+      const used = Number(usedOverride !== undefined ? usedOverride : lastMapUsedCount) || 0;
+      counts.available = Math.max(0, counts.available - used);
       const ids = {
         available: 'cnt-available',
         in_match: 'cnt-in-match',
@@ -2256,15 +2273,20 @@
         const element = $(id);
         if (element) element.textContent = String(counts[status]);
       }
+      const usedEl = $('cnt-used');
+      if (usedEl) usedEl.textContent = String(used);
     }
 
     function renderTrackerMaps(sr) {
       const box = $('tracker-maps');
       if (!box) return;
       const stats = (sr && sr.map_stats && typeof sr.map_stats === 'object') ? sr.map_stats : {};
-      const queue = Array.isArray(sr && sr.map_queue) && sr.map_queue.length
+      const usedCounts = (sr && sr.map_used_counts && typeof sr.map_used_counts === 'object') ? sr.map_used_counts : {};
+      let localQ = [];
+      try { const mq = JSON.parse(localStorage.getItem('craftland_map_queue') || '[]'); if (Array.isArray(mq)) localQ = mq; } catch (e) {}
+      const queue = (Array.isArray(sr && sr.map_queue) && sr.map_queue.length)
         ? sr.map_queue
-        : (sr && sr.map_code ? [sr.map_code] : Object.keys(stats));
+        : (localQ.length ? localQ : (sr && sr.map_code ? [sr.map_code] : Object.keys(stats)));
       const seen = new Set();
       const codes = [];
       for (const raw of [...queue, ...Object.keys(stats)]) {
@@ -2273,13 +2295,16 @@
       }
       if (!codes.length) { box.innerHTML = ''; return; }
       box.innerHTML = codes.map((code, idx) => {
-        const st = stats[code] || { joined: 0, active: 0, likes: 0, rounds: 0 };
+        const st = stats[code] || { joined: 0, active: 0, likes: 0, already: 0, rounds: 0 };
+        const usedCnt = Number(usedCounts[code] || 0);
         const liveDot = st.active > 0 ? '<span class="tracker-map-live" title="Active in match"></span>' : '';
         return `<div class="tracker-map-card" title="#${code}">` +
           `<div class="tracker-map-head"><span>Map #${idx + 1}</span>${liveDot}</div>` +
           `<div class="tracker-map-metrics">` +
-            `<span class="tracker-map-join">✓ Join: <b>${st.joined || 0}</b>${st.active ? ` (${st.active} live)` : ''}</span>` +
+            `<span class="tracker-map-join">✓ Join: <b>${st.joined || 0}</b></span>` +
+            `<span class="tracker-map-time">● Live: <b>${st.active || 0}</b></span>` +
             `<span class="tracker-map-like">♥ Likes: <b>${st.likes || 0}</b></span>` +
+            `<span class="tracker-map-already">↺ Used: <b>${usedCnt}</b>${st.already ? ` (${st.already} already)` : ''}</span>` +
           `</div>` +
         `</div>`;
       }).join('');
@@ -2297,6 +2322,8 @@
         let label = '⟳ Connecting...';
         if (txt.includes('workshop like diya')) {
           cls = 'is-like'; label = '✓ Liked'; state = 'like';
+        } else if (txt.includes('already liked')) {
+          cls = 'is-warn'; label = '↺ Already'; state = 'already';
         } else if (txt.includes('✓ JOINED')) {
           cls = 'is-join'; label = '✓ Joined'; state = 'join';
         } else if (txt.includes('map round complete')) {
@@ -2373,6 +2400,7 @@
       }
       if (sr.map_account_counts && typeof sr.map_account_counts === 'object') {
         mapAccountCounts = sr.map_account_counts;
+        if (typeof window.sortMapQueueByCounts === 'function' && !sr.running) window.sortMapQueueByCounts();
         if (typeof window.renderMapQueue === 'function') window.renderMapQueue();
       }
       if (!window._serverMapHydrated) {
@@ -2397,8 +2425,9 @@
           }
         } catch (e) {}
       }
+      lastMapUsedCount = Number(sr.map_accounts_done || 0);
       const cnt = sr.id_counts || {};
-      updateAccountStatusCounts(cnt);
+      updateAccountStatusCounts(cnt, lastMapUsedCount);
       $('kpi-joined').textContent = sr.joined || 0;
       $('kpi-cap').textContent = sr.max_matches || 5000;
       const _lk = $('kpi-likes'); if (_lk) _lk.textContent = sr.likes_ok || 0;
@@ -2431,6 +2460,11 @@
       if (_lb) _lb.style.width = (totalRun > 0 ? Math.min(100, Math.round((likesSess / totalRun) * 100)) : 0) + '%';
       const _ld = $('trk-like-dot');
       if (_ld) _ld.classList.toggle('hidden', !sr.running);
+      const _liveNow = $('trk-live-now'); if (_liveNow) _liveNow.textContent = String(sr.joined || 0);
+      const _okTot = $('trk-ok-total'); if (_okTot) _okTot.textContent = String(sr.join_ok || 0);
+      const _okSec = $('trk-ok-sec'); if (_okSec) _okSec.textContent = Number(sr.ok_per_sec || 0).toFixed(1);
+      const _failTot = $('trk-fail-total'); if (_failTot) _failTot.textContent = String(sr.join_fail || 0);
+      const _failSec = $('trk-fail-sec'); if (_failSec) _failSec.textContent = Number(sr.fail_per_sec || 0).toFixed(1);
       renderTrackerMaps(sr);
       $('kpi-uptime').textContent = fmtTime(sr.elapsed || 0);
       const ct = $('cnt-total'); if (ct) ct.textContent = sr.account_count ?? accounts.length;
@@ -2980,7 +3014,16 @@
           draggedMapIndex = -1;
         });
       }
+      function sortMapQueueByCounts() {
+        mapQueue.sort((a, b) => {
+          const ca = Number(mapAccountCounts[String(a || '').replace(/^#/, '').toUpperCase()] || 0);
+          const cb = Number(mapAccountCounts[String(b || '').replace(/^#/, '').toUpperCase()] || 0);
+          return ca - cb;
+        });
+      }
+      window.sortMapQueueByCounts = sortMapQueueByCounts;
       window.renderMapQueue = renderMapQueue;
+      sortMapQueueByCounts();
       renderMapQueue();
 
       async function launchMatch() {
