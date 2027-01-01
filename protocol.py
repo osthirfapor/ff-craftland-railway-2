@@ -1050,8 +1050,8 @@ def _getlogin_headers(jwt, region, uid=None, client_ip=None, client_base=None):
     return h
 
 
-_PROXY_POOL = {"list": None, "assigned": {}, "dead": set(),
-               "lock": threading.Lock()}
+_PROXY_POOL = {"list": None, "assigned": {}, "dead": set(), "good": {},
+               "rr": 0, "lock": threading.Lock()}
 
 
 def _load_proxy_pool():
@@ -1078,7 +1078,7 @@ def proxy_for(uid):
         if env.lower() in ("direct", "none", "off", "0", "false"):
             return None
         return env
-    if (os.environ.get("MIDX_USE_PROXIES") or "").strip().lower() not in ("1", "true", "yes"):
+    if (os.environ.get("MIDX_USE_PROXIES") or "1").strip().lower() in ("0", "false", "no", "off"):
         return None
     if (os.environ.get("MIDX_NO_PROXY") or "").strip().lower() not in ("", "0", "false"):
         return None
@@ -1090,14 +1090,39 @@ def proxy_for(uid):
     key = str(uid)
     with _PROXY_POOL["lock"]:
         dead = _PROXY_POOL.setdefault("dead", set())
+        good = _PROXY_POOL.setdefault("good", {})
+        cur = _PROXY_POOL["assigned"].get(key)
+        if cur and cur not in dead and cur in pool:
+            return cur
+        # Prefer proxies that have already succeeded (highest success count first).
+        good_live = [
+            p for p, _cnt in sorted(good.items(), key=lambda kv: -kv[1])
+            if p not in dead
+        ]
+        if len(good_live) >= 10:
+            pick = good_live[_PROXY_POOL["rr"] % len(good_live)]
+            _PROXY_POOL["rr"] += 1
+            _PROXY_POOL["assigned"][key] = pick
+            return pick
         live = [p for p in pool if p not in dead]
         if not live:
             return None
-        cur = _PROXY_POOL["assigned"].get(key)
-        if cur not in live:
-            _PROXY_POOL["assigned"][key] = live[
-                len(_PROXY_POOL["assigned"]) % len(live)]
-        return _PROXY_POOL["assigned"][key]
+        pick = live[_PROXY_POOL["rr"] % len(live)]
+        _PROXY_POOL["rr"] += 1
+        _PROXY_POOL["assigned"][key] = pick
+        return pick
+
+
+def mark_proxy_good(proxy):
+    """Record a successful request through this proxy so it is prioritized."""
+    if not proxy:
+        return
+    p = str(proxy).strip()
+    with _PROXY_POOL["lock"]:
+        if p in _PROXY_POOL.setdefault("dead", set()):
+            return
+        good = _PROXY_POOL.setdefault("good", {})
+        good[p] = good.get(p, 0) + 1
 
 
 def mark_proxy_dead(proxy):
@@ -1107,6 +1132,7 @@ def mark_proxy_dead(proxy):
     p = str(proxy).strip()
     with _PROXY_POOL["lock"]:
         _PROXY_POOL.setdefault("dead", set()).add(p)
+        _PROXY_POOL.setdefault("good", {}).pop(p, None)
         for key, val in list(_PROXY_POOL["assigned"].items()):
             if val == p:
                 _PROXY_POOL["assigned"].pop(key, None)
@@ -1528,7 +1554,10 @@ def login(uid, pwd, region=None, proxy=None):
     (bina proxy) try hota hai. Instabox/VPS par proxy port block ho toh
     bot band nahi hota — direct mode me chalta rehta hai."""
     try:
-        return _login_once(uid, pwd, region, proxy)
+        res = _login_once(uid, pwd, region, proxy)
+        if proxy:
+            mark_proxy_good(proxy)
+        return res
     except Exception as e:
         if proxy and _proxy_error(e):
             note_proxy_failure(proxy)
@@ -1601,6 +1630,106 @@ def _login_once(uid, pwd, region=None, proxy=None):
             "region": gld["region"], "nickname": gld["nickname"],
             "open_id": oid, "access_token": at,
             "client_base": client_base}
+
+
+# ═══════════════════════════════════════════════════════════════════════
+#  JWT / ACCOUNT VALIDITY CHECK  (safe — sirf pakke invalid par "bad")
+# ═══════════════════════════════════════════════════════════════════════
+
+def is_auth_reject(exc_or_msg):
+    """True sirf tab jab Garena ne uid/password explicitly reject kiya ho
+    (auth_error / invalid password / api_1002 ...).
+    Network, proxy, timeout, 429 rate-limit, 5xx, HTML/JSON parse errors
+    aur generic "invalid_request" (protocol/body issue, credential proof
+    nahi) kabhi bhi dead-account nahi maane jayenge — warna valid IDs
+    delete ho jaate the."""
+    s = str(exc_or_msg or "").lower()
+    if not s:
+        return False
+    # Transport / server / rate-limit issues = NEVER a dead account.
+    soft = (
+        "429", "too_many", "too many", "rate limit", "rate_limit",
+        "proxy", "tunnel", "timeout", "timed out",
+        "connection", "max retries", "http 500", "http 502",
+        "http 503", "http 504", "transient", "network", "ssl",
+        "bad json", "jsondecode", "decode error", "proxyerror",
+        "remotedisconnected", "read timed out", "connect timeout",
+        "name resolution", "temporary failure", "eof occurred",
+        "407", "http 408", "bad gateway", "service unavailable",
+        "<!doctype", "<html", "<head", "<body",
+    )
+    if any(k in s for k in soft):
+        return False
+    explicit = (
+        "auth_error",
+        "invalid password", "wrong password", "password incorrect",
+        "incorrect password", "invalid uid", "invalid user",
+        "invalid account", "invalid_user", "invalid_account",
+        "account not found", "account_not_found", "user not found",
+        "no such user", "not registered", "check_password",
+        "password error", "unauthorized",
+    )
+    if any(k in s for k in explicit):
+        return True
+    # token:grant api_1002 = auth_error (galat uid/password). Baaki codes
+    # (1006 rate-limit, server/param errors) ko "bad" mat maano — fail-safe.
+    if "token:grant api_1002" in s:
+        return True
+    return False
+
+
+def jwt_check(uid, pwd, region=None, proxy=None):
+    """Real Garena login se JWT verify karo (uid+password → guest
+    token:grant → MajorLogin → asli JWT).
+
+    Returns (status, detail):
+      "ok"      -> valid JWT mila (account OK)
+      "bad"     -> uid/password Garena ne explicitly reject kiya
+      "unknown" -> network/proxy/429/5xx/parse — kuch delete mat karo
+    """
+    try:
+        reg = norm_region(region or os.environ.get("CRAFTLAND_JWT_REGION", REGION))
+    except Exception:
+        reg = REGION
+
+    # 1) guest token:grant
+    try:
+        oid, at, _dev = grant(uid, pwd, region=reg, proxy=proxy)
+    except Exception as e1:
+        if is_auth_reject(e1):
+            return "bad", str(e1)[:180]
+        # fallback legacy OAuth — par agar grant 429/network tha to
+        # wahi error unknown rakho (doosra error galat "bad" na bana de).
+        if not any(k in str(e1).lower() for k in
+                   ("429", "too_many", "proxy", "timeout", "timed out",
+                    "connection", "network", "http 5", "transient")):
+            try:
+                oid, at = _oauth(uid, pwd, proxy=proxy)
+            except Exception as e2:
+                if is_auth_reject(e2):
+                    return "bad", str(e2)[:180]
+                return "unknown", f"{e2} | {e1}"[:180]
+        else:
+            return "unknown", str(e1)[:180]
+
+    # 2) MajorLogin → JWT (region auto-detect, same as login())
+    last_err = None
+    for cand in _region_candidates(reg, uid=uid):
+        try:
+            jwt, key, iv, acc, kts, _cb = _major_login(
+                oid, at, cand, uid=uid, proxy=proxy)
+        except Exception as e:
+            last_err = e
+            if _region_retryable(e):
+                continue
+            if is_auth_reject(e):
+                return "bad", str(e)[:180]
+            return "unknown", str(e)[:180]
+        if (isinstance(jwt, str) and jwt.startswith("eyJ")
+                and jwt.count(".") == 2 and len(jwt) > 100):
+            return "ok", "jwt ok"
+        return "unknown", "jwt response invalid shape"
+    return "unknown", (str(last_err)[:180] if last_err else "MajorLogin no response")
 
 
 def _workshop_headers(jwt, host=None):
@@ -1736,7 +1865,7 @@ def send_workshop_like(jwt, workshop_code, proxy=None, timeout=30, client_base=N
                 proxies=_proxies(proxy), timeout=timeout, verify=False)
             if r.status_code == 200:
                 return {"status": r.status_code, "fields": sorted(parse_proto(r.content).keys())}
-            if r.status_code in (400, 401, 403, 429):
+            if r.status_code in (400, 403, 429):
                 break
     if r is None or r.status_code != 200:
         import re as _re

@@ -42,6 +42,7 @@ from protocol import (
     pkt_hello, pkt_ack, pkt_auth3043, pkt_auth447, pkt_auth448,
     pkt_ping,
     build_match_start, parse_map_code, client_build_id,
+    is_auth_reject,
 )
 
 # Packet-level hex dumps OFF by default (clean terminal). Enable with
@@ -277,10 +278,9 @@ async def phase2_send_and_wait(uid: str, pwd: str, raw_match_start: bytes,
                 pass
         if "transient" in _em or "http 500" in _em:
             warn(f"[{uid}] MAJOR_LOGIN_TRANSIENT server/session block: {str(e)[:120]}")
-        elif "majorlogin" in _em or "invalid_request" in _em:
-            # Marker line: controller iska per-UID count rakhta hai.
-            # 3 baar bina success ke aaye to ID delete + future adds par SKIP.
-            # (invalid_request = galat uid/password — ye bhi permanent dead hai)
+        elif is_auth_reject(e):
+            # Sirf PAKKA invalid uid/password par hi marker — network/proxy/
+            # 429/5xx/parse errors valid ID ko delete nahi karayenge.
             err(f"[{uid}] MAJOR_LOGIN_FAILED login failed: {e}")
         else:
             err(f"[{uid}] login failed: {e}")
@@ -912,7 +912,9 @@ _LIKE_DEAD = set()
 
 
 def _pick_like_proxies(n=3):
-    if (os.environ.get("MIDX_USE_PROXIES") or "").strip().lower() not in ("1", "true", "yes"):
+    if (os.environ.get("MIDX_USE_PROXIES") or "1").strip().lower() in ("0", "false", "no", "off"):
+        return []
+    if (os.environ.get("MIDX_NO_PROXY") or "").strip().lower() not in ("", "0", "false"):
         return []
     out = []
     with _LIKE_PROXY_LOCK:
@@ -997,8 +999,9 @@ async def _auto_workshop_like(tag, uid, match, map_code="", pwd=None):
                 return "already"
             if attempt < 3 and "401" in msg_l and pwd:
                 try:
+                    from protocol import proxy_for
                     fresh = await loop.run_in_executor(
-                        _LIKE_EXECUTOR, login, uid, pwd, (match or {}).get("region"), None)
+                        _LIKE_EXECUTOR, login, uid, pwd, (match or {}).get("region"), proxy_for(uid))
                     if fresh and fresh.get("jwt"):
                         jwt = fresh["jwt"]
                         client_base = fresh.get("client_base") or client_base
@@ -1071,11 +1074,16 @@ async def run_account(*, idx: int, total: int, uid: str, pwd: str,
                                                    region)
             if not match:
                 fail_streak += 1
+                set_account_status(f"retry:{fail_streak + join_fails}")
                 _bd = min(5.0 * (2 ** min(fail_streak - 1, 3)), 60.0)
                 warn(f"{tag} phase ② failed — {_bd:g}s me retry (streak {fail_streak})")
                 await state.release_attempt()
                 if uid in state.dead_uids:
                     info(f"{tag} deleted (MajorLogin failed) — bot band")
+                    break
+                if max_iterations > 0 and fail_streak >= 3:
+                    set_account_status("off")
+                    warn(f"{tag} map round skip ({fail_streak}x phase ② fail)")
                     break
                 await sleep_with_stop(_bd, state.stop)
                 continue
@@ -1090,10 +1098,15 @@ async def run_account(*, idx: int, total: int, uid: str, pwd: str,
             if not session.joined:
                 set_account_status("available")
                 join_fails += 1
+                set_account_status(f"retry:{fail_streak + join_fails}")
                 warn(f"{tag} ✗ not joined — 5s me retry")
                 await state.release_attempt()
                 await session.stop_now()
                 session = None
+                if max_iterations > 0 and join_fails >= 3:
+                    set_account_status("off")
+                    warn(f"{tag} map round skip ({join_fails}x join fail)")
+                    break
                 await sleep_with_stop(min(rejoin_delay, 5.0), state.stop)
                 continue
             join_fails = 0

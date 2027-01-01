@@ -45,6 +45,7 @@ from protocol import (
     pkt_hello, pkt_ack, pkt_auth3043, pkt_auth447, pkt_auth448,
     pkt_ping,
     build_match_start, parse_map_code, client_build_id,
+    is_auth_reject,
 )
 
 
@@ -226,9 +227,9 @@ async def phase2_send_and_wait(uid: str, pwd: str, raw_match_start: bytes, proxy
                 pass
         if "transient" in _em or "http 500" in _em:
             warn(f"[{uid}] MAJOR_LOGIN_TRANSIENT server/session block: {str(e)[:120]}")
-        elif "majorlogin" in _em or "invalid_request" in _em:
-            # Marker line: controller iska per-UID count rakhta hai.
-            # 2 baar bina success ke aaye to ID delete ho jayegi.
+        elif is_auth_reject(e):
+            # Sirf PAKKA invalid uid/password par marker — network/proxy/
+            # 429/5xx/parse errors valid ID ko delete nahi karayenge.
             err(f"[{uid}] MAJOR_LOGIN_FAILED login failed: {e}")
         else:
             err(f"[{uid}] login failed: {e}")

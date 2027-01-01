@@ -73,6 +73,11 @@ JWT_API_TIMEOUT = max(5, _env_int("CRAFTLAND_JWT_TIMEOUT", 12))
 # Opt in to the destructive auto-check explicitly. By default, uploads stay
 # saved until the user chooses to run a check from the UI.
 JWT_AUTOCHECK = os.environ.get("CRAFTLAND_JWT_AUTOCHECK", "0") == "1"
+# Purani external JWT API (ff-jwt-api.lovable.app) taken-down ho chuki hai.
+# Ab default me real Garena login protocol se JWT check hota hai (local).
+# Koi naya valid API ho to CRAFTLAND_JWT_API_URL se set karo.
+JWT_API_URL = os.environ.get("CRAFTLAND_JWT_API_URL", "").strip()
+JWT_LOCAL_CHECK = os.environ.get("CRAFTLAND_JWT_LOCAL", "1") != "0"
 # Manual JWT scan max threads.
 SCAN_MAX_THREADS = max(1, _env_int("CRAFTLAND_SCAN_MAX_THREADS", 200))
 UID_TOKEN_RE = re.compile(r"\b(\d{6,14})\b|\[([A-Za-z0-9]{4,12})(?:#|\])")
@@ -323,6 +328,7 @@ class LauncherController:
         self._last_map_used_save = 0.0
         self.map_stats = {}
         self._uid_active_map = {}
+        self._uid_retry_counts = {}
         self.map_accounts_done = 0
         self.map_accounts_total = 0
         self.likes_at_start = 0
@@ -841,51 +847,96 @@ class LauncherController:
             self._queue_jwt_check(added_uids)
         return {"added": added, "skipped": skipped, "skipped_banned": skipped_banned, "total": len(merged)}
 
-    JWT_API_URL = "https://ff-jwt-api.lovable.app/api/public/token"
+    @staticmethod
+    def _is_jwt_string(tok):
+        return (isinstance(tok, str) and tok.startswith("eyJ")
+                and tok.count(".") == 2 and len(tok) > 100)
 
-    def _jwt_api_ok(self, uid, pwd):
-        # True = API ne JWT token diya (account rakho),
-        # False = token nahi mila (NO_TOKEN/TOKEN_GRANT fail — account DELETE),
-        # None = network/5xx error (account rakho, agli baar phir check hoga).
-        url = self.JWT_API_URL + "?" + urllib.parse.urlencode({"uid": str(uid), "password": str(pwd)})
-        for attempt in range(3):
+    def _jwt_remote_ok(self, uid, pwd):
+        """Optional custom JWT API (CRAFTLAND_JWT_API_URL). Fail-safe:
+        True sirf asli JWT par, False sirf explicit invalid-credential par,
+        baaki sab (HTML/JSON error/429/5xx/network) = None (account rakho)."""
+        url = JWT_API_URL + ("&" if "?" in JWT_API_URL else "?") + urllib.parse.urlencode(
+            {"uid": str(uid), "password": str(pwd)})
+        for attempt in range(2):
             try:
                 req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
                 with urllib.request.urlopen(req, timeout=JWT_API_TIMEOUT) as r:
                     body = r.read().decode("utf-8", errors="ignore")
                     if r.status != 200:
                         return None
-                    try:
-                        j = json.loads(body)
-                    except Exception:
-                        return "eyJ" in body
-                    if isinstance(j, dict):
-                        if j.get("success") is False or j.get("error"):
-                            return False
-                        for _k in ("token", "jwt", "access_token", "accessToken"):
-                            if j.get(_k):
-                                return True
-                        return bool(j.get("success")) or ("eyJ" in body)
-                    return True
+                try:
+                    j = json.loads(body)
+                except Exception:
+                    # HTML/plain text kabhi bhi "bad account" nahi — silent None
+                    return None
+                if not isinstance(j, dict):
+                    return None
+                for _k in ("token", "jwt", "access_token", "accessToken"):
+                    if self._is_jwt_string(j.get(_k)):
+                        return True
+                if j.get("success") is True and not j.get("error"):
+                    # success=true par bhi asli JWT field na ho to ambiguous
+                    return True if self._is_jwt_string(j.get("data")) else None
+                if j.get("success") is False or j.get("error"):
+                    _msg = f"{j.get('error', '')} {j.get('message', '')} {j.get('code', '')} {body[:200]}"
+                    if any(x in _msg for x in ("NO_TOKEN_IN_RESPONSE", "TOKEN_GRANT_FAILED")):
+                        return False
+                    if game_protocol.is_auth_reject(_msg):
+                        return False
+                return None
             except urllib.error.HTTPError as e:
                 _body = ""
                 try:
                     _body = e.read().decode("utf-8", errors="ignore")
                 except Exception:
                     pass
-                _err = ""
+                _msg = ""
                 try:
-                    _err = str(json.loads(_body).get("error") or "")
+                    _j = json.loads(_body)
+                    if isinstance(_j, dict):
+                        _msg = f"{_j.get('error', '')} {_j.get('message', '')} {_j.get('code', '')}"
+                        if _msg.strip() in ("NO_TOKEN_IN_RESPONSE", "TOKEN_GRANT_FAILED"):
+                            return False
                 except Exception:
-                    pass
-                if e.code == 400 or _err in ("NO_TOKEN_IN_RESPONSE", "TOKEN_GRANT_FAILED"):
+                    _msg = ""
+                if e.code in (400, 401, 403) and game_protocol.is_auth_reject(_msg):
                     return False
-                if e.code in (429, 500, 502, 503, 504):
-                    time.sleep(min(2 * (2 ** attempt), 10))
+                if e.code in (429, 500, 502, 503, 504) or e.code == 408:
+                    if attempt == 0:
+                        time.sleep(2)
                     continue
                 return None
             except Exception:
-                time.sleep(min(2 * (2 ** attempt), 10))
+                if attempt == 0:
+                    time.sleep(1)
+                continue
+        return None
+
+    def _jwt_api_ok(self, uid, pwd):
+        """Tri-state account validity check:
+        True  = real JWT mila (account valid)
+        False = Garena ne uid/password PAKKA invalid bola (sirf tab delete)
+        None  = network/proxy/429/5xx/HTML/parse — kuch delete mat karo
+
+        Primary: local real Garena login (protocol.jwt_check).
+        Optional: custom remote API via CRAFTLAND_JWT_API_URL.
+        Purani dead API (ff-jwt-api.lovable.app) ab use nahi hoti.
+        """
+        uid, pwd = str(uid), str(pwd)
+        if JWT_LOCAL_CHECK:
+            try:
+                st, _detail = game_protocol.jwt_check(uid, pwd)
+            except Exception:
+                st = "unknown"
+            if st == "ok":
+                return True
+            if st == "bad":
+                return False
+            if not JWT_API_URL:
+                return None
+        if JWT_API_URL:
+            return self._jwt_remote_ok(uid, pwd)
         return None
 
     def _delete_bad_uids(self, uids):
@@ -1037,7 +1088,7 @@ class LauncherController:
         deleted = self._delete_bad_uids(found_uids) if found_uids else 0
         with self.lock:
             self.blacklist_scan.update({"running": False, "done": True, "deleted": deleted, "found": len(found_uids)})
-        self.push_log(f"[+] JWT CHECK done: checked {len(targets)} · token-nahi-mila {len(found_uids)} · deleted {deleted} (future me SKIP)")
+        self.push_log(f"[+] JWT CHECK done: checked {len(targets)} · pakka-invalid {len(found_uids)} · deleted {deleted} · safe-errors {self.blacklist_scan.get('errors', 0)} (network/429 par kuch delete nahi)")
 
     def start_account(self, uid, cfg=None):
         uid = str(uid or "").strip()
@@ -1312,6 +1363,9 @@ class LauncherController:
                 "likes_ok": likes_ok,
                 "likes_session": max(0, likes_ok - self.likes_at_start),
                 "likes_fail": int(getattr(bulk_app, "LIKE_STATS", {}).get("fail", 0)),
+                "retry_avg": round(sum(self._uid_retry_counts.values()) / len(self._uid_retry_counts), 1) if self._uid_retry_counts else 0,
+                "retry_max": max(self._uid_retry_counts.values()) if self._uid_retry_counts else 0,
+                "retry_limit": 9,
                 "blacklist_scan": dict(self.blacklist_scan),
                 "id_counts": counts,
                 "last_error": self.last_error,
@@ -1456,6 +1510,12 @@ class LauncherController:
                 uid_s = str(uid)
                 code = str(code_item or "").lstrip("#").strip().upper()
                 with self.lock:
+                    if isinstance(status, str) and status.startswith("retry:"):
+                        try:
+                            self._uid_retry_counts[uid_s] = int(status.split(":", 1)[1])
+                        except ValueError:
+                            pass
+                        return
                     account = self.uid_index.get(uid_s)
                     if account and account.get("status") != status:
                         account["status"] = status
@@ -1522,6 +1582,7 @@ class LauncherController:
                     self.state = bulk_app.GlobalState(self.max_matches)
                     self.extra_tasks = set()
                     self.account_tasks = {}
+                    self._uid_retry_counts = {}
                 if did_reset:
                     self._save_map_used_uids(force=True)
                     self.push_log(f"[MAP] #{code_item} all {len(accounts_copy)} IDs used — reset used count to 0")
@@ -1531,41 +1592,66 @@ class LauncherController:
                 if map_tot > 1 or (old_accs and not did_reset):
                     self.push_log(f"[MAP {map_pos}/{map_tot}] Starting #{code_item} · fresh={len(run_list)} · used={0 if did_reset else len(old_accs)} · {int(self.lifetime)}s")
 
-                work_q = asyncio.Queue()
-                for i, acc in enumerate(run_list, 1):
-                    work_q.put_nowait((i, acc))
+                # 3 batch waves per map: each wave tries 3x, then all off accounts
+                # become available together for the next wave (total 9 tries).
+                current_list = list(run_list)
+                for pass_no in range(1, 4):
+                    if not current_list or self._stop_requested or self.state.stop.is_set():
+                        break
+                    if pass_no > 1:
+                        with self.lock:
+                            for acc in current_list:
+                                a_obj = self.uid_index.get(str(acc["uid"]))
+                                if a_obj and a_obj.get("status") == "off":
+                                    a_obj["status"] = "available"
+                            self.accounts_rev += 1
+                        self.push_log(f"[MAP {map_pos}/{map_tot}] Wave {pass_no}/3: {len(current_list)} off IDs ekshathe available kore try hocche")
 
-                _w = _env_int("CRAFTLAND_WORKERS", 2500)
-                worker_count = len(run_list) if _w <= 0 else min(len(run_list), _w)
+                    work_q = asyncio.Queue()
+                    for i, acc in enumerate(current_list, 1):
+                        work_q.put_nowait((i, acc))
 
-                async def map_worker():
-                    while not self._stop_requested and not self.state.stop.is_set():
-                        try:
-                            idx, acc = work_q.get_nowait()
-                        except asyncio.QueueEmpty:
-                            break
-                        try:
-                            await bulk_app.run_account(
-                                idx=idx,
-                                total=len(run_list),
-                                uid=acc["uid"],
-                                pwd=acc["password"],
-                                raw_match_start=raw,
-                                rejoin_delay=self.rejoin_delay,
-                                state=self.state,
-                                lifetime=self.lifetime,
-                                map_code=code_item,
-                                max_iterations=iters,
-                                status_callback=_set_account_status,
-                                round_callback=_on_round_done,
-                            )
-                        finally:
-                            work_q.task_done()
+                    _w = _env_int("CRAFTLAND_WORKERS", 2500)
+                    worker_count = len(current_list) if _w <= 0 else min(len(current_list), _w)
 
-                tasks = [asyncio.create_task(map_worker()) for _ in range(worker_count)]
-                with self.lock:
-                    self.task = asyncio.gather(*tasks, return_exceptions=True)
-                await self.task
+                    async def map_worker(total_len=len(current_list)):
+                        while not self._stop_requested and not self.state.stop.is_set():
+                            try:
+                                idx, acc = work_q.get_nowait()
+                            except asyncio.QueueEmpty:
+                                break
+                            try:
+                                await bulk_app.run_account(
+                                    idx=idx,
+                                    total=total_len,
+                                    uid=acc["uid"],
+                                    pwd=acc["password"],
+                                    raw_match_start=raw,
+                                    rejoin_delay=self.rejoin_delay,
+                                    state=self.state,
+                                    lifetime=self.lifetime,
+                                    map_code=code_item,
+                                    max_iterations=iters,
+                                    status_callback=_set_account_status,
+                                    round_callback=_on_round_done,
+                                )
+                            finally:
+                                work_q.task_done()
+
+                    tasks = [asyncio.create_task(map_worker()) for _ in range(worker_count)]
+                    with self.lock:
+                        self.task = asyncio.gather(*tasks, return_exceptions=True)
+                    await self.task
+
+                    if self._stop_requested or self.state.stop.is_set():
+                        break
+                    with self.lock:
+                        used_now = set(self.map_used_uids.get(norm_code, set()))
+                        dead_now = set(self.state.dead_uids)
+                        current_list = [
+                            a for a in run_list
+                            if str(a["uid"]) not in used_now and str(a["uid"]) not in dead_now
+                        ]
                 with self.lock:
                     used_now = self.map_used_uids.get(norm_code, set())
                     if not self._stop_requested and len(used_now & active_uids) >= len(accounts_copy):
@@ -1806,6 +1892,7 @@ class UIHandler(BaseHTTPRequestHandler):
                             "map_accounts_done", "map_accounts_total",
                             "map_accounts_remaining", "likes_ok", "likes_session", "likes_fail",
                             "likes_per_min", "join_ok", "join_fail", "ok_per_sec", "fail_per_sec",
+                            "retry_avg", "retry_max", "retry_limit",
                             "blacklist_scan", "last_error"
                         )
                     }, sort_keys=True, separators=(",", ":"))

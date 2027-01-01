@@ -1706,7 +1706,7 @@
         <button type="button" data-id-filter="off" class="id-status-card stat-card">
           <div class="stat-top"><span class="stat-label">Off</span><span class="stat-icon"><i data-lucide="power-off"></i></span></div>
           <div id="cnt-off" class="stat-num">0</div>
-          <div class="stat-sub">Band / disconnected</div>
+          <div id="off-retry-sub" class="stat-sub">Band / disconnected</div>
         </button>
         <button type="button" data-id-filter="banned" class="id-status-card stat-card">
           <div class="stat-top"><span class="stat-label">Banned</span><span class="stat-icon"><i data-lucide="ban"></i></span></div>
@@ -2397,6 +2397,14 @@
       if (!buildMatches && !buildMismatchToastShown) {
         buildMismatchToastShown = true;
         showToast('Old backend process detected. Stop the Python server, restart ui_server.py, then refresh this page.', 'err');
+      }
+      const offSub = $('off-retry-sub');
+      if (offSub) {
+        if (sr.running && Number(sr.retry_max || 0) > 0) {
+          offSub.textContent = `Avg try: ${sr.retry_avg ?? 0}/${sr.retry_limit || 9} · Max: ${sr.retry_max}/${sr.retry_limit || 9}`;
+        } else {
+          offSub.textContent = 'Band / disconnected';
+        }
       }
       if (sr.map_account_counts && typeof sr.map_account_counts === 'object') {
         mapAccountCounts = sr.map_account_counts;
