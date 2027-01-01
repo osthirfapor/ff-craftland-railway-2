@@ -55,6 +55,7 @@ if not AUTH_PASS:
         raise RuntimeError("Set CRAFTLAND_PASS in Railway Variables before starting the public service.")
     AUTH_PASS = "craftland123"
 ACTIVE_TOKENS: set[str] = set()
+SYNC_BUILD_ID = "join-status-sync-2027-01-02-a"
 
 
 def _env_int(name: str, default: int) -> int:
@@ -266,6 +267,12 @@ class ReusableThreadingHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 256
 
+    def handle_error(self, request, client_address):
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionAbortedError, ConnectionResetError, BrokenPipeError, TimeoutError)):
+            return
+        super().handle_error(request, client_address)
+
 
 class LogCapture(io.TextIOBase):
     def __init__(self, orig_stream, controller):
@@ -309,6 +316,14 @@ class LauncherController:
         self.map_queue = []
         self.map_index = 0
         self.map_loop = True
+        self._load_map_config()
+        self.map_account_counts = self._load_map_account_counts()
+        self._last_map_counts_save = 0.0
+        self.map_stats = {}
+        self._uid_active_map = {}
+        self.map_accounts_done = 0
+        self.map_accounts_total = 0
+        self.likes_at_start = 0
         self._stop_requested = False
         self.rejoin_delay = 3.0
         self.max_matches = 5000
@@ -355,6 +370,78 @@ class LauncherController:
         except Exception:
             pass
         return set()
+
+    def _load_map_config(self):
+        path = os.path.join(DATA_DIR, "map_config.json")
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                code = str(data.get("map_code") or "").strip()
+                if code:
+                    self.map_code = code if code.startswith("#") else "#" + code
+                raw_q = data.get("map_queue")
+                if isinstance(raw_q, list):
+                    cleaned = []
+                    for item in raw_q:
+                        c = str(item or "").strip().lstrip("#").strip()
+                        if c and c not in cleaned:
+                            cleaned.append(c)
+                    self.map_queue = cleaned
+                if "map_loop" in data:
+                    self.map_loop = bool(data.get("map_loop"))
+        except (OSError, ValueError, TypeError):
+            pass
+
+    def _save_map_config(self):
+        path = os.path.join(DATA_DIR, "map_config.json")
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump({
+                    "map_code": self.map_code,
+                    "map_queue": list(self.map_queue),
+                    "map_loop": bool(self.map_loop),
+                }, f, indent=2)
+        except OSError:
+            pass
+
+    def _load_map_account_counts(self):
+        path = os.path.join(DATA_DIR, "map_account_counts.json")
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                return {str(k): max(0, int(v)) for k, v in data.items()}
+        except (OSError, ValueError, TypeError):
+            pass
+        return {}
+
+    def _record_map_accounts(self, map_code, count=1, save=True):
+        code = str(map_code or "").lstrip("#").strip().upper()
+        if not code or count <= 0:
+            return
+        with self.lock:
+            self.map_account_counts[code] = self.map_account_counts.get(code, 0) + int(count)
+            now = time.monotonic()
+            if not save and now - self._last_map_counts_save < 2.0:
+                return
+            self._last_map_counts_save = now
+            try:
+                path = os.path.join(DATA_DIR, "map_account_counts.json")
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(self.map_account_counts, f, indent=2)
+            except OSError:
+                pass
+
+    def _save_map_account_counts(self):
+        with self.lock:
+            self._last_map_counts_save = time.monotonic()
+            try:
+                path = os.path.join(DATA_DIR, "map_account_counts.json")
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(self.map_account_counts, f, indent=2)
+            except OSError:
+                pass
 
     def _save_banned_uids(self):
         try:
@@ -672,7 +759,9 @@ class LauncherController:
                     "game_uid": a.get("game_uid", ""),
                     "account_id": a.get("account_id", ""),
                     "nickname": a.get("nickname", ""),
-                    "status": old["status"] if old else ("in_match" if self.running else "available"),
+                    # Accounts added mid-run are not in the active run's task
+                    # set. Keep them available until a real join callback.
+                    "status": old["status"] if old else "available",
                     "joined": old["joined"] if old else 0,
                 })
             self.accounts = new_accounts
@@ -1147,6 +1236,7 @@ class LauncherController:
             attempts = self.state.attempts if self.state else 0
             max_m = self.state.max if self.state else self.max_matches
             elapsed = (time.time() - self.started_at) if (self.running and self.started_at) else 0.0
+            likes_ok = int(getattr(bulk_app, "LIKE_STATS", {}).get("ok", 0))
             counts = {"available": 0, "in_match": 0, "off": 0, "banned": 0}
             low_honour = 0
             for a in self.accounts:
@@ -1157,6 +1247,7 @@ class LauncherController:
                     low_honour += 1
             return {
                 "running": self.running,
+                "server_build": SYNC_BUILD_ID,
                 "env": self.env_name,
                 "uvloop": HAS_UVLOOP,
                 "accounts_rev": self.accounts_rev,
@@ -1171,10 +1262,17 @@ class LauncherController:
                 "map_index": self.map_index,
                 "map_total": len(self.map_queue),
                 "map_loop": self.map_loop,
+                "map_account_counts": dict(self.map_account_counts),
+                "map_stats": {k: dict(v) for k, v in self.map_stats.items()},
+                "map_accounts_done": self.map_accounts_done,
+                "map_accounts_total": self.map_accounts_total,
+                "map_accounts_remaining": max(0, self.map_accounts_total - self.map_accounts_done),
+                "likes_per_min": round(max(0, likes_ok - self.likes_at_start) * 60 / elapsed, 1) if elapsed > 0 else 0,
                 "elapsed": round(elapsed, 1),
                 "account_count": len(self.accounts),
                 "low_honour_count": low_honour,
-                "likes_ok": int(getattr(bulk_app, "LIKE_STATS", {}).get("ok", 0)),
+                "likes_ok": likes_ok,
+                "likes_session": max(0, likes_ok - self.likes_at_start),
                 "likes_fail": int(getattr(bulk_app, "LIKE_STATS", {}).get("fail", 0)),
                 "blacklist_scan": dict(self.blacklist_scan),
                 "id_counts": counts,
@@ -1204,6 +1302,10 @@ class LauncherController:
 
     def update_map_queue(self, cfg: dict):
         with self.lock:
+            if "map_code" in cfg:
+                mc = str(cfg.get("map_code") or "").strip()
+                if mc:
+                    self.map_code = mc if mc.startswith("#") else "#" + mc
             raw = cfg.get("map_codes")
             if isinstance(raw, list):
                 cleaned = []
@@ -1229,14 +1331,29 @@ class LauncherController:
                     self.map_index = self.map_queue.index(cur) + 1
             idx = self.map_index
             running = self.running
+            self._save_map_config()
         if running and total > 1:
             self.push_log(f"[MAP QUEUE] Live updated: {total} map(s) (currently at {idx}/{total})")
-        return True, {"map_queue": list(self.map_queue), "map_index": idx, "map_total": total, "map_loop": self.map_loop}
+        return True, {"map_code": self.map_code, "map_queue": list(self.map_queue), "map_index": idx, "map_total": total, "map_loop": self.map_loop}
 
     def start(self, cfg: dict):
         with self.lock:
             if self.running:
-                return False, "Launcher is already running."
+                thread_alive = bool(self.thread and self.thread.is_alive())
+                just_started = bool(self.started_at and time.time() - self.started_at < 5)
+                if thread_alive or just_started:
+                    return False, "Launcher is already running. Stop it first or wait for the current run to finish."
+                # Recover a stale flag left behind if the worker thread died
+                # before its async cleanup could clear running.
+                self.running = False
+                self.task = None
+                self.loop = None
+                self.raw_match_start = None
+                self.map_index = 0
+                for account in self.accounts:
+                    if account.get("status") == "in_match":
+                        account["status"] = "available"
+                self.accounts_rev += 1
             map_codes = self._parse_map_codes(cfg)
             map_loop = bool(cfg.get("map_loop", True))
             rejoin_delay = float(cfg.get("rejoin_delay", 3.0) or 3.0)
@@ -1262,7 +1379,7 @@ class LauncherController:
             active_uids = {x["uid"] for x in accounts_copy}
             for a in self.accounts:
                 if a["uid"] in active_uids:
-                    a["status"] = "in_match"
+                    a["status"] = "available"
                 elif a["status"] == "available":
                     a["status"] = "off"
             self.accounts_rev += 1
@@ -1271,13 +1388,22 @@ class LauncherController:
             self.map_index = 1 if len(map_codes) > 1 else 0
             self.map_loop = map_loop
             self._stop_requested = False
-            self.map_code = map_codes[0]
+            self.map_code = map_codes[0] if str(map_codes[0]).startswith("#") else "#" + str(map_codes[0])
+            self._save_map_config()
             self.rejoin_delay = max(0.5, rejoin_delay)
             self.max_matches = max(1, max_matches)
             self.lifetime = max(10.0, lifetime)
             self.last_error = None
             self.running = True
             self.started_at = time.time()
+            self.likes_at_start = int(getattr(bulk_app, "LIKE_STATS", {}).get("ok", 0))
+            self.map_stats = {
+                str(c).lstrip("#").strip().upper(): {"joined": 0, "active": 0, "likes": 0, "rounds": 0, "started_at": None}
+                for c in map_codes if str(c).strip()
+            }
+            self._uid_active_map = {}
+            self.map_accounts_done = 0
+            self.map_accounts_total = len(accounts_copy)
             self.state = bulk_app.GlobalState(self.max_matches)
             self.extra_tasks = set()
             self.account_tasks = {}
@@ -1288,15 +1414,57 @@ class LauncherController:
             with self.lock:
                 self.loop = loop
 
+            def _set_account_status(uid, status, code_item=""):
+                uid_s = str(uid)
+                code = str(code_item or "").lstrip("#").strip().upper()
+                with self.lock:
+                    account = self.uid_index.get(uid_s)
+                    if account and account.get("status") != status:
+                        account["status"] = status
+                        self.accounts_rev += 1
+                    if status == "in_match" and code:
+                        st = self.map_stats.setdefault(code, {"joined": 0, "active": 0, "likes": 0, "rounds": 0, "started_at": None})
+                        if self._uid_active_map.get(uid_s) != code:
+                            prev = self._uid_active_map.get(uid_s)
+                            if prev and prev in self.map_stats:
+                                self.map_stats[prev]["active"] = max(0, self.map_stats[prev]["active"] - 1)
+                                if self.map_stats[prev]["active"] == 0:
+                                    self.map_stats[prev]["started_at"] = None
+                            st["joined"] += 1
+                            st["active"] += 1
+                            if not st.get("started_at"):
+                                st["started_at"] = time.time()
+                            self._uid_active_map[uid_s] = code
+                    elif uid_s in self._uid_active_map:
+                        prev = self._uid_active_map.pop(uid_s)
+                        if prev in self.map_stats:
+                            self.map_stats[prev]["active"] = max(0, self.map_stats[prev]["active"] - 1)
+                            if self.map_stats[prev]["active"] == 0:
+                                self.map_stats[prev]["started_at"] = None
+
+            def _on_round_done(uid, code_item, liked=False):
+                self._record_map_accounts(code_item, 1, save=False)
+                code = str(code_item or "").lstrip("#").strip().upper()
+                with self.lock:
+                    self.map_accounts_done += 1
+                    if code:
+                        st = self.map_stats.setdefault(code, {"joined": 0, "active": 0, "likes": 0, "rounds": 0, "started_at": None})
+                        st["rounds"] += 1
+                        if liked:
+                            st["likes"] += 1
+
             async def run_single_map(code_item, map_pos=0, map_tot=1, iters=0):
                 with self.lock:
                     self.map_code = code_item
                     self.map_index = map_pos
+                    self.map_accounts_done = 0
+                    self.map_accounts_total = len(accounts_copy)
                     self.state = bulk_app.GlobalState(self.max_matches)
                     self.extra_tasks = set()
                     self.account_tasks = {}
                 raw = bulk_app.phase1_build_match_start(code_item)
                 self.raw_match_start = raw
+
                 if map_tot > 1:
                     self.push_log(f"[MAP {map_pos}/{map_tot}] Starting #{code_item} · {len(accounts_copy)} ID(s) · {int(self.lifetime)}s")
                 tasks = []
@@ -1313,52 +1481,103 @@ class LauncherController:
                             lifetime=self.lifetime,
                             map_code=code_item,
                             max_iterations=iters,
+                            status_callback=_set_account_status,
+                            round_callback=_on_round_done,
                         )
                     )
                     self.account_tasks[acc["uid"]] = _t
-                    _t.add_done_callback(lambda done, u=acc["uid"]: self.account_tasks.pop(u, None))
+                    def _account_done(done, u=acc["uid"]):
+                        with self.lock:
+                            self.account_tasks.pop(u, None)
+                    _t.add_done_callback(_account_done)
                     tasks.append(_t)
                 with self.lock:
                     self.task = asyncio.gather(*tasks, return_exceptions=True)
                 await self.task
+                self._save_map_account_counts()
+
+            async def run_multi_map_pipeline():
+                raw_cache = {}
+                raw_locks = {}
+
+                async def get_raw(code_item):
+                    norm = str(code_item or "").lstrip("#").strip().upper()
+                    if norm in raw_cache:
+                        return raw_cache[norm]
+                    lock = raw_locks.get(norm)
+                    if lock is None:
+                        lock = asyncio.Lock()
+                        raw_locks[norm] = lock
+                    async with lock:
+                        if norm not in raw_cache:
+                            raw_cache[norm] = await asyncio.to_thread(bulk_app.phase1_build_match_start, code_item)
+                        return raw_cache[norm]
+
+                async def run_account_pipeline(idx, acc):
+                    pos = 0
+                    while not self._stop_requested and not self.state.stop.is_set():
+                        if acc["uid"] in self.state.dead_uids:
+                            _set_account_status(acc["uid"], "off")
+                            break
+                        with self.lock:
+                            q = list(self.map_queue)
+                            loop_on = self.map_loop
+                        if not q:
+                            break
+                        if pos >= len(q):
+                            if not loop_on:
+                                break
+                            pos = 0
+                        code_item = q[pos]
+                        map_pos = pos + 1
+                        with self.lock:
+                            self.map_code = code_item
+                            self.map_index = map_pos
+                        raw = await get_raw(code_item)
+                        self.raw_match_start = raw
+                        await bulk_app.run_account(
+                            idx=idx,
+                            total=len(accounts_copy),
+                            uid=acc["uid"],
+                            pwd=acc["password"],
+                            raw_match_start=raw,
+                            rejoin_delay=self.rejoin_delay,
+                            state=self.state,
+                            lifetime=self.lifetime,
+                            map_code=code_item,
+                            max_iterations=1,
+                            status_callback=_set_account_status,
+                            round_callback=_on_round_done,
+                        )
+                        if self._stop_requested or self.state.stop.is_set():
+                            break
+                        with self.lock:
+                            q_after = list(self.map_queue)
+                        if code_item in q_after:
+                            pos = q_after.index(code_item) + 1
+                        else:
+                            pos += 1
+
+                tasks = []
+                for i, acc in enumerate(accounts_copy, 1):
+                    _t = asyncio.create_task(run_account_pipeline(i, acc))
+                    self.account_tasks[acc["uid"]] = _t
+                    def _account_done(done, u=acc["uid"]):
+                        with self.lock:
+                            self.account_tasks.pop(u, None)
+                    _t.add_done_callback(_account_done)
+                    tasks.append(_t)
+                with self.lock:
+                    self.task = asyncio.gather(*tasks, return_exceptions=True)
+                await self.task
+                self._save_map_account_counts()
 
             async def run_wrapped():
                 try:
                     if len(map_codes) <= 1:
                         await run_single_map(map_codes[0], map_pos=0, map_tot=1, iters=0)
                     else:
-                        cycle = 0
-                        pos = 0
-                        while not self._stop_requested:
-                            with self.lock:
-                                q = list(self.map_queue)
-                                loop_on = self.map_loop
-                            if not q:
-                                break
-                            if pos >= len(q):
-                                if not loop_on:
-                                    break
-                                cycle += 1
-                                pos = 0
-                                self.push_log(f"[MAP QUEUE] Cycle #{cycle} complete — looping back to Map 1/{len(q)}")
-                            code_item = q[pos]
-                            map_pos = pos + 1
-                            map_tot = len(q)
-                            await run_single_map(code_item, map_pos=map_pos, map_tot=map_tot, iters=1)
-                            if self._stop_requested:
-                                break
-                            with self.lock:
-                                q_after = list(self.map_queue)
-                                loop_after = self.map_loop
-                            if code_item in q_after:
-                                pos = q_after.index(code_item) + 1
-                            else:
-                                pos += 1
-                            if pos < len(q_after) or loop_after:
-                                self.push_log(f"[MAP {map_pos}/{len(q_after)}] Done — switching to next map in 5s...")
-                                await asyncio.sleep(5.0)
-                            else:
-                                break
+                        await run_multi_map_pipeline()
                 except asyncio.CancelledError:
                     self.push_log("[i] Launcher stopped by user.")
                 except Exception as exc:
@@ -1527,7 +1746,45 @@ class UIHandler(BaseHTTPRequestHandler):
             self._send_json(401, {"ok": False, "error": "Unauthorized"})
             return
 
-        if parsed.path == "/api/status":
+        if parsed.path == "/api/events":
+            # One lightweight event stream per open dashboard tab. Events are
+            # shared from the controller, while each client keeps its own cursor.
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache, no-transform")
+            self.send_header("Connection", "keep-alive")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+            cursor = 0
+            last_signature = None
+            last_status_sent = 0.0
+            try:
+                while True:
+                    logs = CONTROLLER.get_logs(cursor)
+                    status = CONTROLLER.get_status()
+                    cursor = logs["next"]
+                    signature = json.dumps({
+                        key: status.get(key) for key in (
+                            "running", "joined", "pending", "attempts", "account_count",
+                            "accounts_rev", "id_counts", "map_code", "map_queue",
+                            "map_index", "map_total", "map_account_counts", "map_stats",
+                            "map_accounts_done", "map_accounts_total",
+                            "map_accounts_remaining", "likes_ok", "likes_session", "likes_fail",
+                            "likes_per_min", "blacklist_scan", "last_error"
+                        )
+                    }, sort_keys=True, separators=(",", ":"))
+                    now = time.monotonic()
+                    changed = signature != last_signature
+                    if logs["logs"] or changed or now - last_status_sent >= 1.0:
+                        payload = json.dumps({"status": status, "logs": logs["logs"]}, ensure_ascii=False)
+                        self.wfile.write(("event: update\ndata: " + payload + "\n\n").encode("utf-8"))
+                        self.wfile.flush()
+                        last_signature = signature
+                        last_status_sent = now
+                    time.sleep(0.25)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                return
+        elif parsed.path == "/api/status":
             self._send_json(200, CONTROLLER.get_status())
         elif parsed.path == "/api/accounts":
             self._send_json(200, CONTROLLER.get_accounts_safe())

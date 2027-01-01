@@ -944,7 +944,7 @@ async def _auto_workshop_like(tag, uid, match, map_code="", pwd=None):
     jwt = str((match or {}).get("jwt") or "")
     client_base = (match or {}).get("client_base")
     if not code or not jwt:
-        return
+        return False
     last = None
     loop = asyncio.get_running_loop()
     for attempt in (1, 2):
@@ -954,7 +954,7 @@ async def _auto_workshop_like(tag, uid, match, map_code="", pwd=None):
             LIKE_STATS["ok"] += 1
             _save_like_stats()
             ok(f"{tag} ♥♥♥ LIKE DIYA ♥♥♥ workshop like diya · map={code} · total likes={LIKE_STATS['ok']}")
-            return
+            return True
         except Exception as e:
             last = e
             if attempt == 1 and "401" in str(e) and pwd:
@@ -973,6 +973,7 @@ async def _auto_workshop_like(tag, uid, match, map_code="", pwd=None):
     LIKE_STATS["fail"] += 1
     _save_like_stats()
     warn(f"{tag} workshop like fail: {str(last)[:140]}")
+    return False
 
 
 async def run_account(*, idx: int, total: int, uid: str, pwd: str,
@@ -982,7 +983,9 @@ async def run_account(*, idx: int, total: int, uid: str, pwd: str,
                       region: str = None,
                       lifetime: float = MATCH_LIFETIME,
                       map_code: str = "",
-                      max_iterations: int = 0):
+                      max_iterations: int = 0,
+                      status_callback=None,
+                      round_callback=None):
     """STABLE mode: ek account = ek session. Join hone ke baad bot session
     tab tak nahi chhodta jab tak server match khatam na kare, socket band
     na ho, 90s silence na ho ya user STOP na dabaye — phir 2s me wapas
@@ -993,8 +996,16 @@ async def run_account(*, idx: int, total: int, uid: str, pwd: str,
     fail_streak = 0
     join_fails = 0
 
+    def set_account_status(status):
+        if status_callback:
+            try:
+                status_callback(uid, status, map_code)
+            except Exception:
+                pass
+
     while not state.stop.is_set():
         if uid in state.dead_uids:
+            set_account_status("off")
             info(f"{tag} deleted (2x MajorLogin failed) — bot band")
             break
         if not await state.reserve():
@@ -1002,6 +1013,7 @@ async def run_account(*, idx: int, total: int, uid: str, pwd: str,
             continue
 
         iteration += 1
+        set_account_status("available")
         session = None
         committed = False
 
@@ -1025,9 +1037,6 @@ async def run_account(*, idx: int, total: int, uid: str, pwd: str,
                 if uid in state.dead_uids:
                     info(f"{tag} deleted (MajorLogin failed) — bot band")
                     break
-                if max_iterations > 0 and fail_streak >= 4:
-                    warn(f"{tag} map round skip (4x phase ② fail)")
-                    break
                 await sleep_with_stop(_bd, state.stop)
                 continue
             fail_streak = 0
@@ -1039,14 +1048,12 @@ async def run_account(*, idx: int, total: int, uid: str, pwd: str,
             await session.join_confirmed.wait()
 
             if not session.joined:
+                set_account_status("available")
                 join_fails += 1
                 warn(f"{tag} ✗ not joined — 5s me retry")
                 await state.release_attempt()
                 await session.stop_now()
                 session = None
-                if max_iterations > 0 and join_fails >= 2:
-                    warn(f"{tag} map round skip (2x join fail)")
-                    break
                 await sleep_with_stop(min(rejoin_delay, 5.0), state.stop)
                 continue
             join_fails = 0
@@ -1061,9 +1068,16 @@ async def run_account(*, idx: int, total: int, uid: str, pwd: str,
 
             ok(f"{tag} ✓ JOINED entity={session.entity_id}  "
                f"({state.joined}/{state.max} in game)")
+            set_account_status("in_match")
             await session.task
             # Match khatam = ID wapas aayi. Yahan map ko workshop like.
-            await _auto_workshop_like(tag, uid, match, map_code=map_code, pwd=pwd)
+            set_account_status("available")
+            liked = await _auto_workshop_like(tag, uid, match, map_code=map_code, pwd=pwd)
+            if round_callback:
+                try:
+                    round_callback(uid, map_code, bool(liked))
+                except Exception:
+                    pass
             await state.release_join()
             committed = False
             session = None
@@ -1077,12 +1091,14 @@ async def run_account(*, idx: int, total: int, uid: str, pwd: str,
             await sleep_with_stop(_delay, state.stop)
 
         except asyncio.CancelledError:
+            set_account_status("available")
             if session:
                 await session.stop_now()
             if committed:
                 await state.release_join()
             raise
         except Exception as e:
+            set_account_status("available")
             err(f"{tag} iter {iteration} crashed: {e!r}")
             if committed:
                 await state.release_join()

@@ -637,6 +637,41 @@
     .console-output{height:264px;overflow-y:auto;border-radius:10px;border:1px solid var(--line);
       background:#040508;padding:12px 13px;font-family:var(--mono);font-size:10.5px;line-height:1.7;
       margin-top:13px;scrollbar-gutter:stable}
+    .live-tracker{margin-top:13px;display:flex;flex-direction:column;gap:10px}
+    .tracker-bars{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+    @media(max-width:640px){.tracker-bars{grid-template-columns:1fr}}
+    .tracker-card{border:1px solid var(--line);border-radius:10px;background:#07090f;padding:10px 12px}
+    .tracker-card-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-family:var(--mono);font-size:11px;margin-bottom:7px}
+    .tracker-card-title{display:flex;align-items:center;gap:6px;color:var(--text);font-weight:600}
+    .tracker-card-count{color:var(--lime);font-weight:700}
+    .tracker-card-count.is-like{color:#f472b6}
+    .tracker-bar-track{height:6px;border-radius:999px;background:rgba(255,255,255,.07);overflow:hidden}
+    .tracker-bar-fill{height:100%;width:0%;border-radius:999px;background:linear-gradient(90deg,#84cc16,#c6ff3d);transition:width .25s ease}
+    .tracker-bar-fill.is-like{background:linear-gradient(90deg,#ec4899,#f472b6)}
+    .tracker-rows{height:190px;overflow-y:auto;border-radius:10px;border:1px solid var(--line);background:#040508;padding:8px 10px;display:flex;flex-direction:column;gap:5px;font-family:var(--mono);font-size:11px;scrollbar-gutter:stable}
+    .tracker-maps{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:8px}
+    .tracker-map-card{border:1px solid var(--line);border-radius:9px;background:#07090f;padding:8px 10px;font-family:var(--mono);font-size:10.5px;display:flex;flex-direction:column;gap:6px}
+    .tracker-map-head{display:flex;align-items:center;justify-content:space-between;gap:6px;color:var(--text);font-weight:700}
+    .tracker-map-live{width:7px;height:7px;border-radius:50%;background:var(--lime);box-shadow:0 0 8px var(--lime);flex:none}
+    .tracker-map-metrics{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:10px}
+    .tracker-map-join{color:#9be86a}
+    .tracker-map-like{color:#f472b6}
+    .tracker-map-time{color:#7fdfea}
+    .tracker-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:5px 8px;border-radius:7px;background:rgba(255,255,255,.025);border:1px solid rgba(255,255,255,.05)}
+    .tracker-row-id{color:var(--text);font-weight:600}
+    .tracker-row-state{display:inline-flex;align-items:center;gap:6px;font-size:10.5px;white-space:nowrap}
+    .tracker-row-state.is-load{color:#7fdfea}
+    .tracker-row-state.is-join{color:#9be86a}
+    .tracker-row-state.is-like{color:#f472b6}
+    .tracker-row-state.is-warn{color:#e8d27a}
+    .tracker-spin{width:10px;height:10px;border:2px solid rgba(127,223,234,.25);border-top-color:#7fdfea;border-radius:50%;display:inline-block;animation:spin .8s linear infinite}
+    @keyframes spin{to{transform:rotate(360deg)}}
+    .fleet-backdrop{position:fixed;inset:0;z-index:110;background:rgba(4,5,10,.68);backdrop-filter:blur(4px);opacity:0;pointer-events:none;transition:opacity .22s ease}
+    .fleet-backdrop.is-open{opacity:1;pointer-events:auto}
+    .fleet-drawer{position:fixed;top:0;right:0;bottom:0;z-index:120;width:min(560px,100vw);background:#090b12;border-left:1px solid var(--line-strong);box-shadow:-18px 0 48px rgba(0,0,0,.6);transform:translateX(100%);transition:transform .24s cubic-bezier(.22,1,.36,1);display:flex;flex-direction:column;overflow:hidden}
+    .fleet-drawer.is-open{transform:translateX(0)}
+    .fleet-drawer .panel{border:none;border-radius:0;background:transparent;height:100%;display:flex;flex-direction:column}
+    .fleet-drawer .panel-body{flex:1;overflow-y:auto}
     .log-line{white-space:pre-wrap;word-break:break-word;animation:logIn .2s ease both}
     .log-dim{color:#5b6275}
     .log-ok{color:#9be86a}
@@ -1632,6 +1667,7 @@
           <span class="vip-pill"><i data-lucide="crown"></i>VIP PREMIUM</span>
           <span id="likes-pill" class="likes-pill" title="Map ko bheje gaye likes"><i data-lucide="heart"></i><span id="likes-pill-num">0</span><span class="likes-pill-txt">LIKES</span></span>
           <div id="status-pill" class="status-pill"><span id="status-dot" class="status-dot"></span><span id="status-text">IDLE</span></div>
+          <button id="btn-fleet-drawer" type="button" class="btn btn-icon" title="Bot Fleet Side Panel" aria-label="Open Bot Fleet"><i data-lucide="more-vertical"></i></button>
           <button id="btn-logout" type="button" class="btn btn-icon" title="Logout" aria-label="Logout"><i data-lucide="log-out"></i></button>
         </div>
       </div>
@@ -1706,13 +1742,10 @@
                       <button id="btn-clear-maps" type="button" class="btn btn-soft btn-sm" style="padding:2px 7px;font-size:10px">Clear</button>
                     </div>
                   </div>
-                  <div id="map-queue-list" style="display:flex;flex-wrap:wrap;gap:5px;font-size:11px;color:var(--muted)">Single map mode (Add maps for serial 1→2→3 play)</div>
+                  <div id="map-queue-list" style="display:flex;flex-direction:column;gap:5px;font-size:11px;color:var(--muted)">Single map mode (Add maps for serial 1→2→3 play)</div>
                 </div>
                 <div class="map-live"><i data-lucide="radio"></i><span>Abhi chal raha map: <b id="running-map-code">—</b></span></div>
-                <div id="map-switch-note" class="warn-box hidden">
-                  Naya map code box me hai, lekin current run purane map par chal raha hai. Beech me switch nahi hota — run restart karke naye map par shift karo.
-                  <button id="btn-switch-map" type="button" class="btn btn-soft btn-sm"><i data-lucide="refresh-cw"></i>Switch to new map (restart)</button>
-                </div>
+                <div class="map-live"><i data-lucide="users"></i><span>Map round: <b id="map-account-progress">0 / 0 done · 0 remaining</b></span><span style="margin-left:auto">Likes/min: <b id="likes-per-minute">0</b></span></div>
               </div>
 
               <div class="field-block">
@@ -1782,85 +1815,15 @@
         </div>
 
         <div class="right-stack">
-          <section id="panel-fleet" class="panel">
-            <div class="panel-head">
-              <div class="fleet-head-copy">
-                <span class="panel-kicker">02 // FLEET</span>
-                <h3 class="panel-title"><i data-lucide="users"></i>Bot Fleet</h3>
-                <p class="fleet-sub">Card pe click karke select / deselect karo <span id="auto-select-note"></span></p>
-              </div>
-              <div class="head-actions">
-                <button id="btn-select-avail" type="button" class="btn btn-cyan btn-sm">Select all</button>
-                <button id="btn-deselect-all" type="button" class="btn btn-ghost btn-sm">None</button>
-              </div>
-            </div>
-            <div class="panel-body">
-              <div class="toolbar">
-                <span class="toolbar-label">Threads</span>
-                <select id="blacklist-threads" class="field mono" aria-label="JWT scan threads">
-                  <option value="10">10</option>
-                  <option value="20">20</option>
-                  <option value="50" selected>50</option>
-                  <option value="75">75</option>
-                  <option value="100">100</option>
-                  <option value="150">150</option>
-                  <option value="200">200</option>
-                </select>
-                <button id="btn-blacklist-scan" type="button" class="btn btn-soft btn-sm"><i data-lucide="shield-alert"></i>JWT check</button>
-                <button id="btn-purge-banned" type="button" class="btn btn-danger btn-sm"><i data-lucide="ban"></i>Purge banned</button>
-                <button id="btn-delete-all" type="button" class="btn btn-danger btn-sm"><i data-lucide="trash-2"></i>Delete all</button>
-                <span id="blacklist-status"></span>
-              </div>
-
-              <div id="filter-chips" class="filter-row">
-                <button type="button" data-id-filter="all" class="id-filter-chip chip chip-active">All</button>
-                <button type="button" data-id-filter="available" class="id-filter-chip chip">Available</button>
-                <button type="button" data-id-filter="in_match" class="id-filter-chip chip">In match</button>
-                <button type="button" data-id-filter="off" class="id-filter-chip chip">Off</button>
-                <button type="button" data-id-filter="banned" class="id-filter-chip chip">Banned</button>
-              </div>
-
-              <div class="upload-row">
-                <label for="file-accounts" class="upload-label">
-                  <i data-lucide="upload-cloud"></i><span>Bulk upload JSON / .txt<br><span style="color:var(--dim);font-size:8.5px">multiple files · duplicate skip</span></span>
-                  <input id="file-accounts" type="file" accept=".json,.txt,.csv,application/json,text/plain" multiple />
-                </label>
-                <div class="search-wrap">
-                  <i data-lucide="search"></i>
-                  <input id="id-search" type="text" placeholder="Search UID / ingame UID / name..." class="field mono" />
-                </div>
-              </div>
-
-              <div id="fleet-grid" class="fleet-grid" aria-live="polite"></div>
-
-              <div class="pager">
-                <span id="page-info" class="page-info">Page 1/1</span>
-                <div class="pager-actions">
-                  <button id="btn-prev-page" type="button" class="pager-btn">Prev</button>
-                  <button id="btn-next-page" type="button" class="pager-btn">Next</button>
-                </div>
-              </div>
-            </div>
-          </section>
-
           <section id="panel-console" class="panel">
-            <div class="panel-head">
-              <div class="console-head">
-                <div class="console-title">
-                  <span class="console-dots"><i></i><i></i><i></i></span>
-                  <div>
-                    <span class="panel-kicker">03 // TELEMETRY</span>
-                    <h3 class="panel-title"><i data-lucide="terminal"></i>Live Protocol Console</h3>
-                  </div>
+            <div class="panel-body" style="padding-top:14px">
+              <div id="live-tracker" class="live-tracker" style="margin-top:0">
+                <div id="tracker-maps" class="tracker-maps"></div>
+                <div id="tracker-rows" class="tracker-rows">
+                  <div class="log-line log-dim log-placeholder">Match start korle ekhane [idx/total·uid] ✓ live progress dekhabe...</div>
                 </div>
               </div>
-              <div class="console-actions">
-                <button id="btn-clear-console" type="button" class="btn btn-ghost btn-sm">Clear</button>
-                <button id="btn-export-logs" type="button" class="btn btn-ghost btn-sm"><i data-lucide="download"></i>Export</button>
-              </div>
-            </div>
-            <div class="panel-body" style="padding-top:12px">
-              <div id="console-output" class="console-output">
+              <div id="console-output" class="console-output hidden">
                 <div class="log-line log-dim log-placeholder">[i] Console ready — match start karte hi yahan live logs aayenge...</div>
               </div>
             </div>
@@ -1874,6 +1837,71 @@
         <span>NEXUS v3.0</span>
       </footer>
     </main>
+
+    <div id="fleet-backdrop" class="fleet-backdrop"></div>
+    <aside id="fleet-drawer" class="fleet-drawer" aria-label="Bot Fleet Side Panel">
+      <section id="panel-fleet" class="panel">
+        <div class="panel-head">
+          <div class="fleet-head-copy">
+            <span class="panel-kicker">02 // FLEET</span>
+            <h3 class="panel-title"><i data-lucide="users"></i>Bot Fleet</h3>
+            <p class="fleet-sub">Card pe click karke select / deselect karo <span id="auto-select-note"></span></p>
+          </div>
+          <div class="head-actions">
+            <button id="btn-select-avail" type="button" class="btn btn-cyan btn-sm">Select all</button>
+            <button id="btn-deselect-all" type="button" class="btn btn-ghost btn-sm">None</button>
+            <button id="btn-close-fleet" type="button" class="btn btn-icon btn-sm" title="Close" aria-label="Close"><i data-lucide="x"></i></button>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="toolbar">
+            <span class="toolbar-label">Threads</span>
+            <select id="blacklist-threads" class="field mono" aria-label="JWT scan threads">
+              <option value="10">10</option>
+              <option value="20">20</option>
+              <option value="50" selected>50</option>
+              <option value="75">75</option>
+              <option value="100">100</option>
+              <option value="150">150</option>
+              <option value="200">200</option>
+            </select>
+            <button id="btn-blacklist-scan" type="button" class="btn btn-soft btn-sm"><i data-lucide="shield-alert"></i>JWT check</button>
+            <button id="btn-purge-banned" type="button" class="btn btn-danger btn-sm"><i data-lucide="ban"></i>Purge banned</button>
+            <button id="btn-delete-all" type="button" class="btn btn-danger btn-sm"><i data-lucide="trash-2"></i>Delete all</button>
+            <span id="blacklist-status"></span>
+          </div>
+
+          <div id="filter-chips" class="filter-row">
+            <button type="button" data-id-filter="all" class="id-filter-chip chip chip-active">All</button>
+            <button type="button" data-id-filter="available" class="id-filter-chip chip">Available</button>
+            <button type="button" data-id-filter="in_match" class="id-filter-chip chip">In match</button>
+            <button type="button" data-id-filter="off" class="id-filter-chip chip">Off</button>
+            <button type="button" data-id-filter="banned" class="id-filter-chip chip">Banned</button>
+          </div>
+
+          <div class="upload-row">
+            <label for="file-accounts" class="upload-label">
+              <i data-lucide="upload-cloud"></i><span>Bulk upload JSON / .txt<br><span style="color:var(--dim);font-size:8.5px">multiple files · duplicate skip</span></span>
+              <input id="file-accounts" type="file" accept=".json,.txt,.csv,application/json,text/plain" multiple />
+            </label>
+            <div class="search-wrap">
+              <i data-lucide="search"></i>
+              <input id="id-search" type="text" placeholder="Search UID / ingame UID / name..." class="field mono" />
+            </div>
+          </div>
+
+          <div id="fleet-grid" class="fleet-grid" aria-live="polite"></div>
+
+          <div class="pager">
+            <span id="page-info" class="page-info">Page 1/1</span>
+            <div class="pager-actions">
+              <button id="btn-prev-page" type="button" class="pager-btn">Prev</button>
+              <button id="btn-next-page" type="button" class="pager-btn">Next</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </aside>
 
     <div class="mobile-dock">
       <div class="dock-count">
@@ -1901,6 +1929,11 @@
     let accountsFetchSeq = 0;
     let logSeq = 0;
     let allLogs = [];
+    let pollInFlight = false;
+    let liveStreamAbort = null;
+    let buildMismatchToastShown = false;
+    let mapAccountCounts = {};
+    const EXPECTED_SERVER_BUILD = 'join-status-sync-2027-01-02-a';
     let autoSelectDone = false;
     let fleetAnimated = false;
     const DEFAULT_REPEAT = 320;
@@ -2131,14 +2164,17 @@
       }).join('');
       if (window.lucide) lucide.createIcons();
     }
+    let trackerMap = new Map();
+    let trackerTotal = 0;
+
     function resetSessionUI() {
       accounts = []; selectedSet.clear(); autoSelectDone = false; lastAccountsRev = 0;
-      logSeq = 0; allLogs = []; fleetAnimated = false; page = 1; idFilter = 'all'; idSearch = '';
+      logSeq = 0; allLogs = []; trackerMap.clear(); trackerTotal = 0; fleetAnimated = false; page = 1; idFilter = 'all'; idSearch = '';
       const g = $('fleet-grid'); if (g) g.innerHTML = '';
       const s = $('id-search'); if (s) s.value = '';
       const n = $('auto-select-note'); if (n) n.textContent = '';
       const co = $('console-output'); if (co) co.innerHTML = '<div class="log-line log-dim log-placeholder">[i] Console ready — match start karte hi yahan live logs aayenge...</div>';
-      const msn = $('map-switch-note'); if (msn) msn.classList.add('hidden');
+      const tr = $('tracker-rows'); if (tr) tr.innerHTML = '<div class="log-line log-dim log-placeholder">Match start korle ekhane [idx/total·uid] ✓ live progress dekhabe...</div>';
       const bs = $('blacklist-status'); if (bs) bs.textContent = '';
       const sc = $('selected-count'); if (sc) sc.textContent = '0';
       const _lpn = $('likes-pill-num'); if (_lpn) _lpn.textContent = '0';
@@ -2159,6 +2195,7 @@
     }
 
     function forceLogout(msg) {
+      if (liveStreamAbort) liveStreamAbort.abort();
       authToken = ''; try { localStorage.removeItem('craftland_token'); } catch (e) {}
       resetSessionUI();
       document.body.classList.remove('is-running');
@@ -2194,95 +2231,290 @@
         });
       }
       const ct = $('cnt-total'); if (ct) ct.textContent = accounts.length;
+      updateAccountStatusCounts(accounts);
       renderFleet();
     }
 
-    async function poll() {
+    function updateAccountStatusCounts(list) {
+      const counts = { available: 0, in_match: 0, off: 0, banned: 0 };
+      if (Array.isArray(list)) {
+        for (const account of list) {
+          const status = String(account.status || 'available').toLowerCase();
+          if (Object.prototype.hasOwnProperty.call(counts, status)) counts[status]++;
+          else counts.off++;
+        }
+      } else {
+        for (const status of Object.keys(counts)) counts[status] = Number(list?.[status] || 0);
+      }
+      const ids = {
+        available: 'cnt-available',
+        in_match: 'cnt-in-match',
+        off: 'cnt-off',
+        banned: 'cnt-banned'
+      };
+      for (const [status, id] of Object.entries(ids)) {
+        const element = $(id);
+        if (element) element.textContent = String(counts[status]);
+      }
+    }
+
+    function renderTrackerMaps(sr) {
+      const box = $('tracker-maps');
+      if (!box) return;
+      const stats = (sr && sr.map_stats && typeof sr.map_stats === 'object') ? sr.map_stats : {};
+      const queue = Array.isArray(sr && sr.map_queue) && sr.map_queue.length
+        ? sr.map_queue
+        : (sr && sr.map_code ? [sr.map_code] : Object.keys(stats));
+      const seen = new Set();
+      const codes = [];
+      for (const raw of [...queue, ...Object.keys(stats)]) {
+        const k = String(raw || '').replace(/^#/, '').trim().toUpperCase();
+        if (k && !seen.has(k)) { seen.add(k); codes.push(k); }
+      }
+      if (!codes.length) { box.innerHTML = ''; return; }
+      box.innerHTML = codes.map((code, idx) => {
+        const st = stats[code] || { joined: 0, active: 0, likes: 0, rounds: 0 };
+        const liveDot = st.active > 0 ? '<span class="tracker-map-live" title="Active in match"></span>' : '';
+        return `<div class="tracker-map-card" title="#${code}">` +
+          `<div class="tracker-map-head"><span>Map #${idx + 1}</span>${liveDot}</div>` +
+          `<div class="tracker-map-metrics">` +
+            `<span class="tracker-map-join">✓ Join: <b>${st.joined || 0}</b>${st.active ? ` (${st.active} live)` : ''}</span>` +
+            `<span class="tracker-map-like">♥ Likes: <b>${st.likes || 0}</b></span>` +
+          `</div>` +
+        `</div>`;
+      }).join('');
+    }
+
+    function updateTrackerFromLogs(logs) {
+      let changed = false;
+      for (const log of logs) {
+        const txt = String(log.text || '');
+        const m = txt.match(/\[(\d+)\/(\d+)·(\d+)\]/);
+        if (!m) continue;
+        const tag = `[${m[1]}/${m[2]}·${m[3]}]`;
+        let state = null;
+        let cls = 'is-load';
+        let label = '⟳ Connecting...';
+        if (txt.includes('workshop like diya')) {
+          cls = 'is-like'; label = '✓ Liked'; state = 'like';
+        } else if (txt.includes('✓ JOINED')) {
+          cls = 'is-join'; label = '✓ Joined'; state = 'join';
+        } else if (txt.includes('map round complete')) {
+          cls = 'is-join'; label = '✓ Done'; state = 'done';
+        } else if (txt.includes('not joined') || txt.includes('failed') || txt.includes('crashed') || txt.includes('like fail')) {
+          cls = 'is-warn'; label = '⚠ Retry'; state = 'warn';
+        } else if (txt.includes('phase') || txt.includes('MajorLogin') || txt.includes('M#')) {
+          cls = 'is-load'; label = '⟳ Running...'; state = 'load';
+        }
+        if (state) {
+          trackerMap.delete(tag);
+          trackerMap.set(tag, { tag, cls, label, ts: log.ts || '' });
+          if (trackerMap.size > 120) {
+            const firstKey = trackerMap.keys().next().value;
+            trackerMap.delete(firstKey);
+          }
+          changed = true;
+        }
+      }
+      if (!changed) return;
+      const box = $('tracker-rows');
+      if (!box) return;
+      const entries = Array.from(trackerMap.values()).reverse();
+      box.innerHTML = entries.map(e =>
+        `<div class="tracker-row"><span class="tracker-row-id">${e.tag}</span><span class="tracker-row-state ${e.cls}">${e.cls === 'is-load' ? '<span class="tracker-spin"></span>' : ''}<span>${e.label}</span></span></div>`
+      ).join('');
+    }
+
+    async function pollLogs() {
       if (!authToken) return;
       try {
-        const [srRes, lrRes] = await Promise.all([
-          apiFetch('/api/status'),
-          apiFetch(`/api/logs?since=${logSeq}`)
-        ]);
-        if (srRes.status === 401 || lrRes.status === 401) { forceLogout(); return; }
+        const response = await apiFetch('/api/logs?since=' + logSeq);
+        if (response.status === 401) { forceLogout(); return; }
+        const result = await response.json().catch(() => ({}));
+        if (!result.logs || !result.logs.length) return;
+        logSeq = result.next;
+        updateTrackerFromLogs(result.logs);
+        const box = $('console-output');
+        if (!box) return;
+        const placeholder = box.querySelector('.log-placeholder');
+        if (placeholder) placeholder.remove();
+        const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 90;
+        const fragment = document.createDocumentFragment();
+        const colors = { ok: 'log-ok', info: 'log-info', warn: 'log-warn', err: 'log-err', hdr: 'log-hdr' };
+        result.logs.forEach(log => {
+          allLogs.push(log);
+          if (allLogs.length > 500) allLogs.shift();
+          const line = document.createElement('div');
+          line.className = 'log-line ' + (colors[log.level] || 'log-info');
+          if ((log.text || '').includes('workshop like diya')) line.classList.add('log-like');
+          if ((log.text || '').includes('workshop like fail')) line.classList.add('log-like-fail');
+          line.textContent = '[' + log.ts + '] ' + log.text;
+          fragment.appendChild(line);
+        });
+        box.appendChild(fragment);
+        while (box.children.length > 120) box.removeChild(box.firstChild);
+        if (nearBottom) box.scrollTop = box.scrollHeight;
+      } catch (error) {
+        console.warn('Console log polling failed:', error);
+      }
+    }
+
+    function applyStatus(sr) {
+      if (!sr || typeof sr !== 'object') return;
+      const buildMatches = sr.server_build === EXPECTED_SERVER_BUILD;
+      const envBadge = $('env-badge');
+      if (envBadge) {
+        envBadge.textContent = buildMatches ? `${sr.env || 'LIVE'}${sr.uvloop ? ' · uvloop' : ''}` : 'SERVER RESTART NEEDED';
+        envBadge.title = buildMatches ? `Backend ${sr.server_build}` : `Expected ${EXPECTED_SERVER_BUILD}; got ${sr.server_build || 'old backend'}. Stop the old Python process and restart ui_server.py.`;
+      }
+      if (!buildMatches && !buildMismatchToastShown) {
+        buildMismatchToastShown = true;
+        showToast('Old backend process detected. Stop the Python server, restart ui_server.py, then refresh this page.', 'err');
+      }
+      if (sr.map_account_counts && typeof sr.map_account_counts === 'object') {
+        mapAccountCounts = sr.map_account_counts;
+        if (typeof window.renderMapQueue === 'function') window.renderMapQueue();
+      }
+      if (!window._serverMapHydrated) {
+        window._serverMapHydrated = true;
+        try {
+          const hasLocalQueue = !!(localStorage.getItem('craftland_map_queue') && JSON.parse(localStorage.getItem('craftland_map_queue') || '[]').length);
+          const hasLocalCode = !!localStorage.getItem('craftland_map_code');
+          const hasLocalLoop = localStorage.getItem('craftland_map_loop') !== null;
+          if (!hasLocalQueue && Array.isArray(sr.map_queue) && sr.map_queue.length && typeof window.setMapQueueFromServer === 'function') {
+            window.setMapQueueFromServer(sr.map_queue);
+          } else if (hasLocalQueue && (!Array.isArray(sr.map_queue) || !sr.map_queue.length) && typeof window.syncLiveMapQueue === 'function') {
+            window.syncLiveMapQueue();
+          }
+          if (!hasLocalCode && sr.map_code && $('input-map-code')) {
+            const mc = String(sr.map_code).trim();
+            $('input-map-code').value = mc.startsWith('#') ? mc : '#' + mc;
+            localStorage.setItem('craftland_map_code', $('input-map-code').value);
+          }
+          if (!hasLocalLoop && typeof sr.map_loop === 'boolean' && $('chk-map-loop')) {
+            $('chk-map-loop').checked = sr.map_loop;
+            localStorage.setItem('craftland_map_loop', sr.map_loop ? '1' : '0');
+          }
+        } catch (e) {}
+      }
+      const cnt = sr.id_counts || {};
+      updateAccountStatusCounts(cnt);
+      $('kpi-joined').textContent = sr.joined || 0;
+      $('kpi-cap').textContent = sr.max_matches || 5000;
+      const _lk = $('kpi-likes'); if (_lk) _lk.textContent = sr.likes_ok || 0;
+      const _lkb = $('cnt-likes-banner'); if (_lkb) _lkb.textContent = sr.likes_ok || 0;
+      const _lkp = $('likes-pill-num'); if (_lkp) _lkp.textContent = sr.likes_ok || 0;
+      const _lkf = $('kpi-likes-fail'); if (_lkf) _lkf.textContent = sr.likes_fail ? `\u00b7 \u2717${sr.likes_fail}` : '';
+      const _rm = $('running-map-code');
+      if (_rm) {
+        const _code = String(sr.map_code || '').trim();
+        const _fmtCode = (_code.startsWith('#') ? _code : '#' + _code) || '\u2014';
+        const _mPrefix = (sr.map_total > 1 && sr.map_index > 0) ? `[Map ${sr.map_index}/${sr.map_total}] ` : '';
+        _rm.textContent = sr.running ? (_mPrefix + _fmtCode) : 'koi run nahi chal raha';
+      }
+      const _mapProgress = $('map-account-progress');
+      if (_mapProgress) _mapProgress.textContent = `${sr.map_accounts_done || 0} / ${sr.map_accounts_total || 0} done · ${sr.map_accounts_remaining || 0} remaining`;
+      const _lpm = $('likes-per-minute');
+      if (_lpm) _lpm.textContent = Number(sr.likes_per_min || 0).toFixed(1);
+      const totalRun = Number(sr.map_accounts_total || sr.account_count || 0);
+      const joinedNow = Number(sr.joined || 0);
+      const likesSess = Number(sr.likes_session ?? 0);
+      const _jc = $('trk-join-count');
+      if (_jc) _jc.textContent = `[${joinedNow}/${totalRun}]${joinedNow > 0 && joinedNow >= totalRun ? ' ✓' : ''}`;
+      const _jb = $('trk-join-bar');
+      if (_jb) _jb.style.width = (totalRun > 0 ? Math.min(100, Math.round((joinedNow / totalRun) * 100)) : 0) + '%';
+      const _jd = $('trk-join-dot');
+      if (_jd) _jd.classList.toggle('hidden', !sr.running);
+      const _lc = $('trk-like-count');
+      if (_lc) _lc.textContent = `[${likesSess}/${totalRun}]${likesSess > 0 && likesSess >= totalRun ? ' ✓' : ''}`;
+      const _lb = $('trk-like-bar');
+      if (_lb) _lb.style.width = (totalRun > 0 ? Math.min(100, Math.round((likesSess / totalRun) * 100)) : 0) + '%';
+      const _ld = $('trk-like-dot');
+      if (_ld) _ld.classList.toggle('hidden', !sr.running);
+      renderTrackerMaps(sr);
+      $('kpi-uptime').textContent = fmtTime(sr.elapsed || 0);
+      const ct = $('cnt-total'); if (ct) ct.textContent = sr.account_count ?? accounts.length;
+      const cc = $('cnt-confirmed'); if (cc) cc.textContent = sr.joined || 0;
+      const bs = sr.blacklist_scan;
+      const bsEl = $('blacklist-status');
+      if (bs && bsEl) {
+        bsEl.textContent = bs.running ? `JWT check (${bs.threads || 10} threads): ${bs.checked}/${bs.total} \u00b7 token-nahi-mila ${bs.found} \u00b7 errors ${bs.errors || 0}` : (bs.done ? `JWT check done: checked ${bs.checked} \u00b7 bad ${bs.found} \u00b7 deleted ${bs.deleted} \u00b7 errors ${bs.errors || 0}` : '');
+        const bb = $('btn-blacklist-scan'); if (bb) bb.disabled = !!bs.running;
+      }
+
+      const cap = Number(sr.max_matches || 5000) || 5000;
+      const pct = Math.min(100, Math.round(((sr.joined || 0) / cap) * 100));
+      $('progress-bar').style.width = pct + '%';
+      $('progress-pct').textContent = pct + '%';
+
+      $('btn-launch').classList.toggle('hidden', !!sr.running);
+      const stopBtn = $('btn-stop');
+      stopBtn.classList.toggle('hidden', !sr.running);
+      stopBtn.style.display = sr.running ? 'flex' : 'none';
+      const lm = $('btn-launch-mobile'); if (lm) lm.classList.toggle('hidden', !!sr.running);
+      const sm = $('btn-stop-mobile'); if (sm) { sm.classList.toggle('hidden', !sr.running); sm.style.display = sr.running ? 'flex' : 'none'; }
+      $('status-text').textContent = sr.running ? 'RUNNING' : 'IDLE';
+      $('status-dot').className = sr.running ? 'status-dot is-live' : 'status-dot';
+      $('status-pill').className = sr.running ? 'status-pill is-live' : 'status-pill';
+      document.body.classList.toggle('is-running', !!sr.running);
+
+      if (sr.accounts_rev && sr.accounts_rev !== lastAccountsRev) refreshAccounts();
+    }
+
+    async function poll() {
+      if (!authToken || pollInFlight) return;
+      pollInFlight = true;
+      try {
+        await pollLogs();
+        // Status is the source of truth for live card counts. Keep it independent
+        // from console-log polling so a transient log request cannot freeze UI state.
+        const srRes = await apiFetch('/api/status');
+        if (srRes.status === 401) { forceLogout(); return; }
         const sr = await srRes.json().catch(() => ({}));
-        const lr = await lrRes.json().catch(() => ({}));
-        const cnt = sr.id_counts || {};
-        $('cnt-available').textContent = cnt.available || 0;
-        $('cnt-in-match').textContent = cnt.in_match || 0;
-        $('cnt-off').textContent = cnt.off || 0;
-        $('cnt-banned').textContent = cnt.banned || 0;
-        $('kpi-joined').textContent = sr.joined || 0;
-        $('kpi-cap').textContent = sr.max_matches || 5000;
-        const _lk = $('kpi-likes'); if (_lk) _lk.textContent = sr.likes_ok || 0;
-        const _lkb = $('cnt-likes-banner'); if (_lkb) _lkb.textContent = sr.likes_ok || 0;
-        const _lkp = $('likes-pill-num'); if (_lkp) _lkp.textContent = sr.likes_ok || 0;
-        const _lkf = $('kpi-likes-fail'); if (_lkf) _lkf.textContent = sr.likes_fail ? `\u00b7 \u2717${sr.likes_fail}` : '';
-        const _rm = $('running-map-code');
-        if (_rm) {
-          const _code = String(sr.map_code || '').trim();
-          const _fmtCode = (_code.startsWith('#') ? _code : '#' + _code) || '\u2014';
-          const _mPrefix = (sr.map_total > 1 && sr.map_index > 0) ? `[Map ${sr.map_index}/${sr.map_total}] ` : '';
-          _rm.textContent = sr.running ? (_mPrefix + _fmtCode) : 'koi run nahi chal raha';
-        }
-        const _note = $('map-switch-note');
-        if (_note) {
-          const _norm = v => String(v || '').replace(/^#/, '').trim().toUpperCase();
-          const _inp = _norm(($('input-map-code') || {}).value);
-          const _run = _norm(sr.map_code);
-          _note.classList.toggle('hidden', !(sr.running && _inp && _run && _inp !== _run));
-        }
-        $('kpi-uptime').textContent = fmtTime(sr.elapsed || 0);
-        const env = $('env-badge'); if (env) env.textContent = `${sr.env || 'LIVE'}${sr.uvloop ? ' \u00b7 uvloop' : ''}`;
-        const ct = $('cnt-total'); if (ct) ct.textContent = sr.account_count ?? accounts.length;
-        const cc = $('cnt-confirmed'); if (cc) cc.textContent = sr.joined || 0;
-        const bs = sr.blacklist_scan;
-        const bsEl = $('blacklist-status');
-        if (bs && bsEl) {
-          bsEl.textContent = bs.running ? `JWT check (${bs.threads || 10} threads): ${bs.checked}/${bs.total} \u00b7 token-nahi-mila ${bs.found} \u00b7 errors ${bs.errors || 0}` : (bs.done ? `JWT check done: checked ${bs.checked} \u00b7 bad ${bs.found} \u00b7 deleted ${bs.deleted} \u00b7 errors ${bs.errors || 0}` : '');
-          const bb = $('btn-blacklist-scan'); if (bb) bb.disabled = !!bs.running;
-        }
+        applyStatus(sr);
+      } catch (e) { console.warn('Status poll failed:', e); }
+      finally { pollInFlight = false; }
+    }
 
-        const cap = Number(sr.max_matches || 5000) || 5000;
-        const pct = Math.min(100, Math.round(((sr.joined || 0) / cap) * 100));
-        $('progress-bar').style.width = pct + '%';
-        $('progress-pct').textContent = pct + '%';
-
-        $('btn-launch').classList.toggle('hidden', !!sr.running);
-        const stopBtn = $('btn-stop');
-        stopBtn.classList.toggle('hidden', !sr.running);
-        stopBtn.style.display = sr.running ? 'flex' : 'none';
-        const lm = $('btn-launch-mobile'); if (lm) lm.classList.toggle('hidden', !!sr.running);
-        const sm = $('btn-stop-mobile'); if (sm) { sm.classList.toggle('hidden', !sr.running); sm.style.display = sr.running ? 'flex' : 'none'; }
-        $('status-text').textContent = sr.running ? 'RUNNING' : 'IDLE';
-        $('status-dot').className = sr.running ? 'status-dot is-live' : 'status-dot';
-        $('status-pill').className = sr.running ? 'status-pill is-live' : 'status-pill';
-        document.body.classList.toggle('is-running', !!sr.running);
-
-        if (sr.accounts_rev && sr.accounts_rev !== lastAccountsRev) refreshAccounts();
-
-        if (lr.logs && lr.logs.length) {
-          logSeq = lr.next;
-          const box = $('console-output');
-          const ph = box.querySelector('.log-placeholder'); if (ph) ph.remove();
-          const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 90;
-          const frag = document.createDocumentFragment();
-          const colors = { ok: 'log-ok', info: 'log-info', warn: 'log-warn', err: 'log-err', hdr: 'log-hdr' };
-          lr.logs.forEach(l => {
-            allLogs.push(l);
-            if (allLogs.length > 500) allLogs.shift();
-            const d = document.createElement('div');
-            d.className = 'log-line ' + (colors[l.level] || 'log-info');
-            if ((l.text || '').includes('workshop like diya')) d.classList.add('log-like');
-            if ((l.text || '').includes('workshop like fail')) d.classList.add('log-like-fail');
-            d.textContent = `[${l.ts}] ${l.text}`;
-            frag.appendChild(d);
-          });
-          box.appendChild(frag);
-          while (box.children.length > 120) box.removeChild(box.firstChild);
-          if (nearBottom) box.scrollTop = box.scrollHeight;
+    async function connectLiveUpdates() {
+      if (!authToken || liveStreamAbort) return;
+      const controller = new AbortController();
+      liveStreamAbort = controller;
+      try {
+        const response = await fetch('/api/events', {
+          headers: { 'X-Auth-Token': authToken },
+          cache: 'no-store',
+          signal: controller.signal
+        });
+        if (response.status === 401) { forceLogout(); return; }
+        if (!response.ok || !response.body) throw new Error('Live stream HTTP ' + response.status);
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let boundary;
+          while ((boundary = buffer.indexOf('\n\n')) >= 0) {
+            const block = buffer.slice(0, boundary);
+            buffer = buffer.slice(boundary + 2);
+            const data = block.split('\n').filter(line => line.startsWith('data:')).map(line => line.slice(5).trim()).join('\n');
+            if (data) {
+              try {
+                const event = JSON.parse(data);
+                if (event.status) applyStatus(event.status);
+                if (event.logs && event.logs.length) pollLogs();
+              } catch (parseError) { console.warn('Live event parse failed:', parseError); }
+            }
+          }
         }
-      } catch (e) {}
+      } catch (streamError) {
+        if (!controller.signal.aborted) console.warn('Live stream disconnected; reconnecting:', streamError);
+      } finally {
+        if (liveStreamAbort === controller) liveStreamAbort = null;
+        if (authToken) setTimeout(connectLiveUpdates, 900);
+      }
     }
     document.addEventListener('DOMContentLoaded', () => {
       if (window.lucide) lucide.createIcons();
@@ -2377,12 +2609,14 @@
           showToast('Welcome! Fleet loaded hai — START dabao', 'ok');
           refreshAccounts();
           poll();
+          connectLiveUpdates();
           window.scrollTo(0, 0);
         }, 320);
       });
 
       $('btn-logout').addEventListener('click', async () => {
         await apiFetch('/api/logout', { method: 'POST', body: '{}' }).catch(() => {});
+        if (liveStreamAbort) liveStreamAbort.abort();
         authToken = ''; try { localStorage.removeItem('craftland_token'); } catch (e) {}
         resetSessionUI();
         document.body.classList.remove('is-running');
@@ -2642,11 +2876,22 @@
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            map_code: $('input-map-code') ? $('input-map-code').value.trim() : '',
             map_codes: mapQueue,
             map_loop: !!($('chk-map-loop') && $('chk-map-loop').checked)
           })
         }).then(() => poll()).catch(() => {});
       }
+      window.syncLiveMapQueue = syncLiveMapQueue;
+      window.setMapQueueFromServer = function(serverQueue) {
+        if (!Array.isArray(serverQueue)) return;
+        mapQueue = serverQueue.map(c => {
+          const s = String(c || '').trim();
+          return s ? (s.startsWith('#') ? s : '#' + s) : '';
+        }).filter(Boolean);
+        try { localStorage.setItem('craftland_map_queue', JSON.stringify(mapQueue)); } catch (e) {}
+        renderMapQueue();
+      };
 
       function saveMapQueue() {
         try {
@@ -2667,8 +2912,10 @@
         }
         listEl.innerHTML = mapQueue.map((c, idx) => {
           const disp = c.startsWith('#') ? c : '#' + c;
-          return `<span class="mono" style="display:inline-flex;align-items:center;gap:5px;padding:3px 7px;border-radius:6px;background:rgba(163,230,53,0.12);border:1px solid rgba(163,230,53,0.3);color:var(--lime-soft);font-size:10px">` +
-            `<b>${idx + 1}.</b> ${disp} ` +
+          const key = c.replace(/^#/, '').toUpperCase();
+          const count = Number(mapAccountCounts[key] || 0);
+          return `<span class="mono" draggable="true" data-map-drag="${idx}" style="display:flex;align-items:center;gap:8px;padding:5px 7px;border-radius:6px;background:rgba(163,230,53,0.12);border:1px solid rgba(163,230,53,0.3);color:var(--lime-soft);font-size:10px;cursor:grab">` +
+            `<b>${idx + 1}.</b> <span style="flex:1;overflow-wrap:anywhere">${disp}</span><small style="color:var(--muted);white-space:nowrap">${count} account runs</small> ` +
             `<button type="button" data-rm-map="${idx}" style="background:none;border:none;color:#f87171;cursor:pointer;font-weight:700;padding:0 2px" title="Remove">×</button>` +
           `</span>`;
         }).join('');
@@ -2682,7 +2929,12 @@
         for (let i = parts.length - 1; i >= 0; i--) {
           const p = parts[i];
           const norm = p.startsWith('#') ? p : '#' + p;
-          if (!mapQueue.includes(norm)) { mapQueue.unshift(norm); added++; }
+          if (!mapQueue.includes(norm)) {
+            const count = Number(mapAccountCounts[norm.replace(/^#/, '').toUpperCase()] || 0);
+            const insertAt = mapQueue.findIndex(existing => Number(mapAccountCounts[existing.replace(/^#/, '').toUpperCase()] || 0) > count);
+            if (insertAt < 0) mapQueue.push(norm); else mapQueue.splice(insertAt, 0, norm);
+            added++;
+          }
         }
         saveMapQueue();
         renderMapQueue();
@@ -2704,6 +2956,31 @@
         const idx = Number(btn.dataset.rmMap);
         if (!Number.isNaN(idx)) { mapQueue.splice(idx, 1); saveMapQueue(); renderMapQueue(); }
       });
+      if ($('map-queue-list')) {
+        let draggedMapIndex = -1;
+        $('map-queue-list').addEventListener('dragstart', e => {
+          const row = e.target.closest('[data-map-drag]');
+          if (!row) return;
+          draggedMapIndex = Number(row.dataset.mapDrag);
+          e.dataTransfer.effectAllowed = 'move';
+        });
+        $('map-queue-list').addEventListener('dragover', e => {
+          if (e.target.closest('[data-map-drag]')) e.preventDefault();
+        });
+        $('map-queue-list').addEventListener('drop', e => {
+          const row = e.target.closest('[data-map-drag]');
+          if (!row || draggedMapIndex < 0) return;
+          e.preventDefault();
+          const target = Number(row.dataset.mapDrag);
+          if (target !== draggedMapIndex) {
+            const [moved] = mapQueue.splice(draggedMapIndex, 1);
+            mapQueue.splice(target, 0, moved);
+            saveMapQueue(); renderMapQueue();
+          }
+          draggedMapIndex = -1;
+        });
+      }
+      window.renderMapQueue = renderMapQueue;
       renderMapQueue();
 
       async function launchMatch() {
@@ -2751,44 +3028,48 @@
       $('input-map-code').addEventListener('input', () => {
         try { localStorage.setItem('craftland_map_code', $('input-map-code').value.trim()); } catch (e) {}
       });
-
-      const switchBtn = $('btn-switch-map');
-      if (switchBtn) switchBtn.addEventListener('click', async () => {
-        const code = $('input-map-code').value.trim();
-        if (!code) { showToast('Pehle naya Map Code daalo', 'err'); return; }
-        switchBtn.disabled = true;
-        const _old = switchBtn.innerHTML;
-        switchBtn.textContent = 'MAP SWITCH HO RAHA HAI...';
-        try {
-          await apiFetch('/api/stop', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).then(x => x.json()).catch(() => ({}));
-          let stopped = false;
-          for (let i = 0; i < 40; i++) {
-            const st = await apiFetch('/api/status').then(x => x.json()).catch(() => ({}));
-            if (!st.running) { stopped = true; break; }
-            await new Promise(r => setTimeout(r, 500));
-          }
-          if (!stopped) { showToast('Purana run band nahi hua — STOP MATCH dabao', 'err'); return; }
-          if (!selectedSet.size) {
-            accounts.forEach(a => { if (a.status !== 'banned') selectedSet.add(a.uid); });
-          }
-          showToast('Naya map start ho raha hai: ' + code, 'ok');
-          await launchMatch();
-          poll();
-        } finally {
-          switchBtn.disabled = false;
-          switchBtn.innerHTML = _old;
-          if (window.lucide) lucide.createIcons();
-        }
+      $('input-map-code').addEventListener('change', () => {
+        syncLiveMapQueue();
       });
 
       $('btn-launch').addEventListener('click', launchMatch);
+
+      function toggleFleetDrawer(open) {
+        const d = $('fleet-drawer');
+        const b = $('fleet-backdrop');
+        if (!d || !b) return;
+        const next = typeof open === 'boolean' ? open : !d.classList.contains('is-open');
+        d.classList.toggle('is-open', next);
+        b.classList.toggle('is-open', next);
+      }
+      if ($('btn-fleet-drawer')) $('btn-fleet-drawer').addEventListener('click', () => toggleFleetDrawer());
+      if ($('btn-close-fleet')) $('btn-close-fleet').addEventListener('click', () => toggleFleetDrawer(false));
+      if ($('fleet-backdrop')) $('fleet-backdrop').addEventListener('click', () => toggleFleetDrawer(false));
+      const fleetNavLink = document.querySelector('a.app-link[href="#panel-fleet"]');
+      if (fleetNavLink) fleetNavLink.addEventListener('click', e => { e.preventDefault(); toggleFleetDrawer(true); });
+      document.addEventListener('keydown', e => { if (e.key === 'Escape') toggleFleetDrawer(false); });
       $('btn-launch-mobile').addEventListener('click', launchMatch);
       $('btn-stop').addEventListener('click', stopMatch);
       $('btn-stop-mobile').addEventListener('click', stopMatch);
 
-      $('btn-clear-console').addEventListener('click', () => { $('console-output').innerHTML = ''; allLogs = []; });
+      if ($('btn-toggle-logs')) $('btn-toggle-logs').addEventListener('click', () => {
+        const lt = $('live-tracker');
+        const co = $('console-output');
+        const showRaw = co.classList.contains('hidden');
+        co.classList.toggle('hidden', !showRaw);
+        lt.classList.toggle('hidden', showRaw);
+        $('btn-toggle-logs').textContent = showRaw ? 'Live Progress' : 'Raw Logs';
+      });
 
-      $('btn-export-logs').addEventListener('click', () => {
+      if ($('btn-clear-console')) $('btn-clear-console').addEventListener('click', () => {
+        $('console-output').innerHTML = '';
+        allLogs = [];
+        trackerMap.clear();
+        const tr = $('tracker-rows');
+        if (tr) tr.innerHTML = '<div class="log-line log-dim log-placeholder">Cleared — notun progress ekhane ashbe...</div>';
+      });
+
+      if ($('btn-export-logs')) $('btn-export-logs').addEventListener('click', () => {
         const blob = new Blob([allLogs.map(l => `[${l.ts}] ${l.text}`).join('\n')], { type: 'text/plain' });
         const u = URL.createObjectURL(blob); const a = document.createElement('a');
         a.href = u; a.download = `craftland_${Date.now()}.log`; a.click(); URL.revokeObjectURL(u);
@@ -2850,11 +3131,12 @@
             document.querySelectorAll('#app-shell [data-reveal]').forEach(el => el.classList.add('is-visible'));
             refreshAccounts();
             poll();
+            connectLiveUpdates();
           })
           .catch(() => {});
       }
 
-      setInterval(poll, 1200);
+      setInterval(poll, 10000); // fallback if the live stream is temporarily unavailable
     });
   </script>
 </body>
