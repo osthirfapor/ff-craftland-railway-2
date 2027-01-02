@@ -933,14 +933,33 @@ except ValueError:
     _LIKE_WORKERS = 256
 _LIKE_GATE = threading.Semaphore(_LIKE_WORKERS)
 _LIKE_EXECUTOR = ThreadPoolExecutor(max_workers=_LIKE_WORKERS, thread_name_prefix="like")
-try:
-    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "proxies.txt"), encoding="utf-8") as _pf:
-        _LIKE_PROXIES = [l.strip() for l in _pf if l.strip() and not l.strip().startswith("#")]
-except Exception:
-    _LIKE_PROXIES = []
+
+
+def _read_like_proxy_file():
+    try:
+        from protocol import proxy_file_path
+        with open(proxy_file_path(), encoding="utf-8", errors="ignore") as pf:
+            return [line.strip() for line in pf
+                    if line.strip() and not line.strip().startswith("#")]
+    except Exception:
+        return []
+
+
+_LIKE_PROXIES = _read_like_proxy_file()
 _LIKE_PROXY_IDX = [0]
 _LIKE_PROXY_LOCK = threading.Lock()
 _LIKE_DEAD = set()
+
+
+def reload_like_proxy_pool():
+    """Refresh the workshop-like proxy list after an upload or proxy sort."""
+    global _LIKE_PROXIES
+    items = _read_like_proxy_file()
+    with _LIKE_PROXY_LOCK:
+        _LIKE_PROXIES = items
+        _LIKE_PROXY_IDX[0] = 0
+        _LIKE_DEAD.clear()
+    return len(items)
 
 
 def _pick_like_proxies(n=3):

@@ -1054,12 +1054,34 @@ _PROXY_POOL = {"list": None, "assigned": {}, "dead": set(), "good": {},
                "fails": {}, "dead_removed": 0, "rr": 0, "lock": threading.Lock()}
 
 
+def proxy_file_path():
+    """Use the persistent Railway data directory for the proxy pool."""
+    configured = (os.environ.get("CRAFTLAND_PROXY_FILE") or "").strip()
+    if configured:
+        return os.path.abspath(os.path.expanduser(configured))
+    base_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "proxies.txt")
+    data_dir = (os.environ.get("CRAFTLAND_DATA_DIR") or "").strip()
+    if not data_dir:
+        return base_path
+    data_path = os.path.join(data_dir, "proxies.txt")
+    if not os.path.exists(data_path) and os.path.exists(base_path):
+        try:
+            os.makedirs(data_dir, exist_ok=True)
+            with open(base_path, encoding="utf-8", errors="ignore") as src:
+                contents = src.read()
+            with open(data_path, "w", encoding="utf-8") as dst:
+                dst.write(contents)
+        except OSError:
+            return base_path
+    return data_path
+
+
 def _load_proxy_pool():
     if _PROXY_POOL["list"] is not None:
         return _PROXY_POOL["list"]
     items = []
     try:
-        p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "proxies.txt")
+        p = proxy_file_path()
         if os.path.exists(p):
             with open(p, encoding="utf-8", errors="ignore") as f:
                 items = [ln.strip() for ln in f
@@ -1096,8 +1118,11 @@ def proxy_for(uid):
         live = [p for p in pool if p not in dead]
         if not live:
             return None
-        pick = live[_PROXY_POOL["rr"] % len(live)]
-        _PROXY_POOL["rr"] += 1
+        # Hash each UID across the whole pool. A per-process round-robin
+        # always started at proxy 0, so separate Railway replicas reused the
+        # same first proxies even when they had different account lists.
+        digest = hashlib.sha256(key.encode("utf-8")).digest()
+        pick = live[int.from_bytes(digest[:8], "big") % len(live)]
         _PROXY_POOL["assigned"][key] = pick
         return pick
 
@@ -1135,7 +1160,7 @@ def mark_proxy_dead(proxy):
                 removed_from_pool = True
     if removed_from_pool:
         try:
-            path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "proxies.txt")
+            path = proxy_file_path()
             if os.path.exists(path):
                 with _PROXY_POOL["lock"]:
                     lines = list(_PROXY_POOL["list"] or [])

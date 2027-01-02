@@ -5,11 +5,11 @@
 1. Create an empty repository on GitHub.
 2. Open Command Prompt in this project folder and run the commands shown by `update_github.bat` on its first run, replacing `YOUR_GITHUB_REPOSITORY_URL` with your repository URL. Sign in to GitHub when Git prompts you.
 3. In Railway, create a project from that GitHub repository. Railway detects `railway.json` and starts the web server on its assigned port.
-4. In Railway service settings, add a Volume mounted at `/data`. Set `CRAFTLAND_DATA_DIR=/data` in Variables. This keeps uploaded accounts and counters across redeploys.
+4. In Railway service settings, add a Volume mounted at `/data`. Set `CRAFTLAND_DATA_DIR=/data` in Variables. This keeps uploaded accounts, counters, and the uploaded proxy pool across redeploys.
 5. Set `CRAFTLAND_USER` and `CRAFTLAND_PASS` in Railway Variables to private, strong values. The server will not start on Railway until `CRAFTLAND_PASS` is set.
 6. Generate a public Railway domain in the service's Networking settings.
 
-By default, uploads are written to `CRAFTLAND_DATA_DIR/accounts.json`; a mounted `/data` Volume keeps that file through redeploys. Supabase can be used instead so account data is stored in the database and loaded again at app startup.
+By default, uploads are written to `CRAFTLAND_DATA_DIR/accounts.json` and `CRAFTLAND_DATA_DIR/proxies.txt`; a mounted `/data` Volume keeps them through redeploys. Each UID is assigned a stable proxy across the full pool, which spreads separate Railway services across different proxies without changing the login concurrency setting. Supabase can be used instead so account data is stored in the database and loaded again at app startup.
 
 ## Supabase account storage
 

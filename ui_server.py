@@ -2052,7 +2052,8 @@ class UIHandler(BaseHTTPRequestHandler):
         elif parsed.path == "/api/proxies/upload":
             raw_text = str(body.get("text") or "")
             new_items = [ln.strip() for ln in raw_text.splitlines() if ln.strip() and not ln.strip().startswith("#")]
-            px_path = os.path.join(BASE_DIR, "proxies.txt")
+            px_path = game_protocol.proxy_file_path()
+            os.makedirs(os.path.dirname(px_path) or BASE_DIR, exist_ok=True)
             existing = []
             if os.path.exists(px_path):
                 with open(px_path, encoding="utf-8", errors="ignore") as f:
@@ -2073,6 +2074,7 @@ class UIHandler(BaseHTTPRequestHandler):
                 f.write("\n".join(merged) + ("\n" if merged else ""))
             os.replace(tmp, px_path)
             game_protocol.reload_proxy_pool()
+            bulk_app.reload_like_proxy_pool()
             CONTROLLER.push_log(f"[+] Proxies imported: +{added} new · {skipped} duplicates skipped · total {len(merged)}")
             self._send_json(200, {"ok": True, "added": added, "skipped": skipped, "total": len(merged), "message": f"Added {added} proxies ({skipped} duplicates skipped, total {len(merged)})"})
         elif parsed.path == "/api/proxies/sort":
@@ -2081,7 +2083,9 @@ class UIHandler(BaseHTTPRequestHandler):
                 CONTROLLER.push_log("[i] Proxy test & clean started (keeping working proxies only)...")
                 try:
                     proc = subprocess.run(
-                        [sys.executable, os.path.join(BASE_DIR, "sort_proxies.py"), "--workers", "150", "--timeout", "5"],
+                        [sys.executable, os.path.join(BASE_DIR, "sort_proxies.py"),
+                         "--file", game_protocol.proxy_file_path(),
+                         "--workers", "150", "--timeout", "5"],
                         cwd=BASE_DIR, capture_output=True, text=True, timeout=600
                     )
                     for ln in (proc.stdout or "").splitlines():
@@ -2090,6 +2094,7 @@ class UIHandler(BaseHTTPRequestHandler):
                     if proc.stderr:
                         CONTROLLER.push_log("[-] Proxy sort stderr: " + proc.stderr.strip()[:200])
                     game_protocol.reload_proxy_pool()
+                    bulk_app.reload_like_proxy_pool()
                 except Exception as exc:
                     CONTROLLER.push_log(f"[-] Proxy sort failed: {exc}")
             threading.Thread(target=_run_proxy_sort, daemon=True).start()
