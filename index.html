@@ -1835,7 +1835,8 @@
                 <div class="tracker-rate-bar">
                   <span class="tracker-map-time">● Live: <b id="trk-live-now">0</b></span>
                   <span class="tracker-rate-ok">✓ Success: <b id="trk-ok-total">0</b> · <b id="trk-ok-sec">0.0</b>/sec</span>
-                  <span class="tracker-rate-fail">✗ Fail/Error: <b id="trk-fail-total">0</b> · <b id="trk-fail-sec">0.0</b>/sec</span>
+                  <span class="tracker-rate-fail" title="Counts failed phase-2 logins, failed joins, and uncaught account-loop errors">✗ Failed attempts: <b id="trk-fail-total">0</b> · <b id="trk-fail-sec">0.0</b>/sec</span>
+                  <span class="tracker-map-time" id="trk-fail-breakdown">Login 0 · Join 0 · Crash 0</span>
                 </div>
                 <div id="tracker-rows" class="tracker-rows">
                   <div class="log-line log-dim log-placeholder">Match start korle ekhane [idx/total·uid] ✓ live progress dekhabe...</div>
@@ -2469,6 +2470,9 @@
       const _okSec = $('trk-ok-sec'); if (_okSec) _okSec.textContent = Number(sr.ok_per_sec || 0).toFixed(1);
       const _failTot = $('trk-fail-total'); if (_failTot) _failTot.textContent = String(sr.join_fail || 0);
       const _failSec = $('trk-fail-sec'); if (_failSec) _failSec.textContent = Number(sr.fail_per_sec || 0).toFixed(1);
+      const _fb = sr.fail_breakdown || {};
+      const _fbEl = $('trk-fail-breakdown');
+      if (_fbEl) _fbEl.textContent = `Login ${Number(_fb.phase2 || 0)} · Join ${Number(_fb.join || 0)} · Crash ${Number(_fb.crash || 0)}`;
       renderTrackerMaps(sr);
       $('kpi-uptime').textContent = fmtTime(sr.elapsed || 0);
       const ct = $('cnt-total'); if (ct) ct.textContent = sr.account_count ?? accounts.length;

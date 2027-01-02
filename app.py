@@ -111,6 +111,7 @@ class GlobalState:
         self.attempts = 0
         self.ok_count = 0
         self.fail_count = 0
+        self.fail_by_stage = {"phase2": 0, "join": 0, "crash": 0}
         self._ok_ts = deque()
         self._fail_ts = deque()
         self.lock = asyncio.Lock()
@@ -159,11 +160,14 @@ class GlobalState:
             if self.joined > 0:
                 self.joined -= 1
 
-    async def release_attempt(self):
+    async def release_attempt(self, stage="phase2"):
         async with self.lock:
             if self.pending > 0:
                 self.pending -= 1
             self.fail_count += 1
+            if stage not in self.fail_by_stage:
+                stage = "crash"
+            self.fail_by_stage[stage] += 1
             now = time.monotonic()
             self._fail_ts.append(now)
             while self._fail_ts and now - self._fail_ts[0] > 5.0:
@@ -1139,7 +1143,7 @@ async def run_account(*, idx: int, total: int, uid: str, pwd: str,
                 set_account_status(f"retry:{fail_streak + join_fails}")
                 _bd = min(5.0 * (2 ** min(fail_streak - 1, 3)), 60.0)
                 warn(f"{tag} phase ② failed — {_bd:g}s me retry (streak {fail_streak})")
-                await state.release_attempt()
+                await state.release_attempt("phase2")
                 if uid in state.dead_uids:
                     info(f"{tag} deleted (MajorLogin failed) — bot band")
                     break
@@ -1163,7 +1167,7 @@ async def run_account(*, idx: int, total: int, uid: str, pwd: str,
                 join_fails += 1
                 set_account_status(f"retry:{fail_streak + join_fails}")
                 warn(f"{tag} ✗ not joined — 5s me retry")
-                await state.release_attempt()
+                await state.release_attempt("join")
                 await session.stop_now()
                 session = None
                 if max_iterations > 0 and join_fails >= 9:
@@ -1219,7 +1223,7 @@ async def run_account(*, idx: int, total: int, uid: str, pwd: str,
             if committed:
                 await state.release_join()
             else:
-                await state.release_attempt()
+                await state.release_attempt("crash")
             if session:
                 await session.stop_now()
             await sleep_with_stop(5.0, state.stop)

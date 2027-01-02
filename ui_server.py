@@ -1405,6 +1405,7 @@ class LauncherController:
             max_m = self.state.max if self.state else self.max_matches
             elapsed = (time.time() - self.started_at) if (self.running and self.started_at) else 0.0
             join_ok, join_fail, ok_per_sec, fail_per_sec = self.state.rates() if self.state else (0, 0, 0.0, 0.0)
+            fail_breakdown = dict(self.state.fail_by_stage) if self.state else {"phase2": 0, "join": 0, "crash": 0}
             likes_ok = int(getattr(bulk_app, "LIKE_STATS", {}).get("ok", 0))
             counts = {"available": 0, "in_match": 0, "off": 0, "banned": 0}
             low_honour = 0
@@ -1444,6 +1445,7 @@ class LauncherController:
                 "likes_per_min": round(max(0, likes_ok - self.likes_at_start) * 60 / elapsed, 1) if elapsed > 0 else 0,
                 "join_ok": join_ok,
                 "join_fail": join_fail,
+                "fail_breakdown": fail_breakdown,
                 "ok_per_sec": ok_per_sec,
                 "fail_per_sec": fail_per_sec,
                 "elapsed": round(elapsed, 1),
@@ -1955,7 +1957,7 @@ class UIHandler(BaseHTTPRequestHandler):
                             "map_index", "map_total", "map_account_counts", "map_used_counts", "map_stats",
                             "map_accounts_done", "map_accounts_total",
                             "map_accounts_remaining", "likes_ok", "likes_session", "likes_fail",
-                            "likes_per_min", "join_ok", "join_fail", "ok_per_sec", "fail_per_sec",
+                            "likes_per_min", "join_ok", "join_fail", "fail_breakdown", "ok_per_sec", "fail_per_sec",
                             "blacklist_scan", "last_error"
                         )
                     }, sort_keys=True, separators=(",", ":"))
