@@ -25,7 +25,19 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DATA_DIR = os.environ.get("CRAFTLAND_DATA_DIR", BASE_DIR)
+_configured_data_dir = (os.environ.get("CRAFTLAND_DATA_DIR") or "").strip()
+_railway_data_dir = "/data"
+if _configured_data_dir:
+    DATA_DIR = _configured_data_dir
+elif (os.environ.get("RAILWAY_ENVIRONMENT") or os.environ.get("RAILWAY_PROJECT_ID")) \
+        and os.path.isdir(_railway_data_dir) and os.access(_railway_data_dir, os.W_OK):
+    # Railway volumes commonly mount at /data. Detect that mount automatically
+    # so persistence works without adding another Variables entry.
+    DATA_DIR = _railway_data_dir
+else:
+    DATA_DIR = BASE_DIR
+if not _configured_data_dir:
+    os.environ["CRAFTLAND_DATA_DIR"] = DATA_DIR
 os.makedirs(DATA_DIR, exist_ok=True)
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "").rstrip("/")
 SUPABASE_SERVICE_ROLE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")
@@ -524,22 +536,71 @@ class LauncherController:
 
     def _load_default_accounts(self):
         try:
+            remote_loaded = []
+            remote_ok = False
             if FIREBASE_ENABLED:
-                loaded = _load_firebase_accounts()
-                self.push_log(f"[+] Firebase Firestore account store connected · loaded {len(loaded)} accounts")
+                try:
+                    remote_loaded = _load_firebase_accounts()
+                    remote_ok = True
+                    self.push_log(f"[+] Firebase Firestore account store connected · loaded {len(remote_loaded)} accounts")
+                except Exception as exc:
+                    self.push_log(f"[!] Firebase load failed; checking local backup: {str(exc)[:160]}")
             elif SUPABASE_ENABLED:
                 try:
-                    loaded = _load_supabase_accounts()
-                    self.push_log(f"[+] Supabase account store connected · loaded {len(loaded)} accounts")
+                    remote_loaded = _load_supabase_accounts()
+                    remote_ok = True
+                    self.push_log(f"[+] Supabase account store connected · loaded {len(remote_loaded)} accounts")
                 except RuntimeError as exc:
-                    if not _fallback_from_supabase_permission_error(exc):
-                        raise
-                    loaded = bulk_app.load_accounts(self.accounts_path) if os.path.exists(self.accounts_path) else []
-                    self.push_log("[!] Supabase table permission denied; using the local account file. Mount Railway Volume at /data and set CRAFTLAND_DATA_DIR=/data for persistence.")
-            elif os.path.exists(self.accounts_path):
-                loaded = bulk_app.load_accounts(self.accounts_path)
-            else:
-                loaded = []
+                    _fallback_from_supabase_permission_error(exc)
+                    self.push_log(f"[!] Supabase load failed; checking local backup: {str(exc)[:160]}")
+
+            try:
+                local_loaded = bulk_app.load_accounts(self.accounts_path) if os.path.exists(self.accounts_path) else []
+            except Exception as exc:
+                local_loaded = []
+                self.push_log(f"[!] Local account backup could not be read: {str(exc)[:160]}")
+
+            # A deployment can have a partially populated DB and a fuller
+            # accounts.json snapshot. Merge by UID so one DB row cannot hide
+            # the rest of the saved accounts. Remote values win duplicates.
+            merged_by_uid = {}
+            remote_uids = set()
+            for source, is_remote in ((remote_loaded, True), (local_loaded, False)):
+                for item in source:
+                    normalized = _norm_account_entry(item)
+                    if not normalized or normalized["uid"] in self.banned_uids:
+                        continue
+                    uid = normalized["uid"]
+                    if uid not in merged_by_uid:
+                        row = dict(item) if isinstance(item, dict) else {}
+                        row.update(normalized)
+                        merged_by_uid[uid] = row
+                    if is_remote:
+                        remote_uids.add(uid)
+            loaded = list(merged_by_uid.values())
+
+            # Restore local-only accounts to the configured durable store.
+            missing_remote = [a for a in loaded if a["uid"] not in remote_uids]
+            if remote_ok and missing_remote:
+                try:
+                    if FIREBASE_ENABLED:
+                        _upsert_firebase_accounts(missing_remote)
+                    elif SUPABASE_ENABLED:
+                        _upsert_supabase_accounts(missing_remote)
+                    self.push_log(f"[+] Restored {len(missing_remote)} local-only accounts to the remote store")
+                except Exception as exc:
+                    self.push_log(f"[!] Remote account restore failed; local backup kept: {str(exc)[:160]}")
+
+            # Keep a complete local snapshot as a recovery copy as well.
+            try:
+                os.makedirs(os.path.dirname(self.accounts_path) or BASE_DIR, exist_ok=True)
+                tmp_path = self.accounts_path + ".tmp"
+                with open(tmp_path, "w", encoding="utf-8") as f:
+                    json.dump(loaded, f, separators=(",", ":"))
+                os.replace(tmp_path, self.accounts_path)
+            except OSError as exc:
+                self.push_log(f"[!] Local account backup could not be updated: {str(exc)[:160]}")
+
             if loaded:
                 self.accounts = [
                     {
