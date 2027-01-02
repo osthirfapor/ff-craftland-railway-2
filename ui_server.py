@@ -82,7 +82,7 @@ if not AUTH_PASS:
         raise RuntimeError("Set CRAFTLAND_PASS before starting a public service.")
     AUTH_PASS = "craftland123"
 ACTIVE_TOKENS: set[str] = set()
-SYNC_BUILD_ID = "join-status-sync-2027-01-02-a"
+SYNC_BUILD_ID = "active-map-counts-2027-01-02-b"
 
 
 def _env_int(name: str, default: int) -> int:
@@ -1415,6 +1415,19 @@ class LauncherController:
                 hs = a.get("honour_score")
                 if isinstance(hs, int) and hs < 90:
                     low_honour += 1
+            if self.running:
+                # Account status can lag behind a worker/session transition.
+                # The map tracker is updated by the same join/leave callback
+                # that renders each map card, so use it as the live source of
+                # truth for the fleet's In Match total as well.
+                live_sessions = sum(
+                    max(0, int(stats.get("active", 0) or 0))
+                    for stats in self.map_stats.values()
+                )
+                counts["in_match"] = live_sessions
+                counts["available"] = max(
+                    0, len(self.accounts) - live_sessions - counts["off"] - counts["banned"]
+                )
             cur_norm = str(self.map_code or "").lstrip("#").strip().upper()
             saved_used = len(self.map_used_uids.get(cur_norm, set())) if cur_norm else 0
             done_cnt = self.map_accounts_done if self.running else saved_used
@@ -1560,7 +1573,9 @@ class LauncherController:
 
             active_uids = {x["uid"] for x in accounts_copy}
             for a in self.accounts:
-                if a["uid"] in active_uids:
+                # Clear in-match leftovers from a previous run, including IDs
+                # that are not selected for this run.
+                if a["uid"] in active_uids or a["status"] == "in_match":
                     a["status"] = "available"
                 elif a["status"] == "available":
                     a["status"] = "off"
