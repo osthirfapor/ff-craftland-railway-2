@@ -1051,7 +1051,7 @@ def _getlogin_headers(jwt, region, uid=None, client_ip=None, client_base=None):
 
 
 _PROXY_POOL = {"list": None, "assigned": {}, "dead": set(), "good": {},
-               "rr": 0, "lock": threading.Lock()}
+               "fails": {}, "dead_removed": 0, "rr": 0, "lock": threading.Lock()}
 
 
 def _load_proxy_pool():
@@ -1090,20 +1090,9 @@ def proxy_for(uid):
     key = str(uid)
     with _PROXY_POOL["lock"]:
         dead = _PROXY_POOL.setdefault("dead", set())
-        good = _PROXY_POOL.setdefault("good", {})
         cur = _PROXY_POOL["assigned"].get(key)
         if cur and cur not in dead and cur in pool:
             return cur
-        # Prefer proxies that have already succeeded (highest success count first).
-        good_live = [
-            p for p, _cnt in sorted(good.items(), key=lambda kv: -kv[1])
-            if p not in dead
-        ]
-        if len(good_live) >= 10:
-            pick = good_live[_PROXY_POOL["rr"] % len(good_live)]
-            _PROXY_POOL["rr"] += 1
-            _PROXY_POOL["assigned"][key] = pick
-            return pick
         live = [p for p in pool if p not in dead]
         if not live:
             return None
@@ -1126,16 +1115,48 @@ def mark_proxy_good(proxy):
 
 
 def mark_proxy_dead(proxy):
-    """A proxy returned 407/tunnel failure - drop it for this process."""
+    """Track proxy failures; after 3 failures, drop and remove from proxies.txt."""
     if not proxy:
         return
     p = str(proxy).strip()
+    removed_from_pool = False
     with _PROXY_POOL["lock"]:
-        _PROXY_POOL.setdefault("dead", set()).add(p)
+        fails = _PROXY_POOL.setdefault("fails", {})
+        fails[p] = fails.get(p, 0) + 1
         _PROXY_POOL.setdefault("good", {}).pop(p, None)
         for key, val in list(_PROXY_POOL["assigned"].items()):
             if val == p:
                 _PROXY_POOL["assigned"].pop(key, None)
+        if fails[p] >= 3:
+            _PROXY_POOL.setdefault("dead", set()).add(p)
+            if _PROXY_POOL["list"] and p in _PROXY_POOL["list"]:
+                _PROXY_POOL["list"] = [x for x in _PROXY_POOL["list"] if x != p]
+                _PROXY_POOL["dead_removed"] = _PROXY_POOL.get("dead_removed", 0) + 1
+                removed_from_pool = True
+    if removed_from_pool:
+        try:
+            path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "proxies.txt")
+            if os.path.exists(path):
+                with _PROXY_POOL["lock"]:
+                    lines = list(_PROXY_POOL["list"] or [])
+                tmp = path + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    f.write("\n".join(lines) + ("\n" if lines else ""))
+                os.replace(tmp, path)
+        except Exception:
+            pass
+
+
+def proxy_stats():
+    pool = _load_proxy_pool()
+    with _PROXY_POOL["lock"]:
+        dead = _PROXY_POOL.get("dead", set())
+        working = sum(1 for p in _PROXY_POOL.get("good", {}) if p not in dead)
+        return {
+            "total": len(pool),
+            "working": working,
+            "dead": _PROXY_POOL.get("dead_removed", 0),
+        }
 
 
 # ═════════════════════════════════════════════════════════════════════
@@ -1147,14 +1168,16 @@ def mark_proxy_dead(proxy):
 # ═════════════════════════════════════════════════════════════════════
 
 _PROXY_FAIL = {"n": 0, "disabled": False, "lock": threading.Lock()}
-_PROXY_FAIL_LIMIT = 5
+_PROXY_FAIL_LIMIT = 500
 
 
 def _proxy_error(e) -> bool:
     """Kya ye proxy-ki-wajah-se-fail tha? (407 / tunnel / connect / max retries)"""
     em = str(e).lower()
     return ("proxy" in em or "tunnel" in em or "407" in em
-            or "max retries exceeded" in em or "socks" in em)
+            or "max retries exceeded" in em or "socks" in em
+            or "10054" in em or "connection aborted" in em
+            or "expecting value" in em)
 
 
 def note_proxy_failure(proxy=None):

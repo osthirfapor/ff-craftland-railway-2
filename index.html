@@ -1742,16 +1742,20 @@
                   <button id="btn-add-map" type="button" class="btn btn-soft btn-sm" style="white-space:nowrap;padding:9px 11px">+ Add</button>
                 </div>
                 <div id="map-queue-box" style="margin-top:8px;padding:8px 10px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08)">
-                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;font-size:11px">
-                    <span class="mono" style="color:var(--lime-soft);font-weight:600">MULTI-MAP QUEUE (<span id="map-queue-count">0</span>)</span>
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:0;font-size:11px">
+                    <button id="btn-toggle-map-queue" type="button" style="display:inline-flex;align-items:center;gap:6px;background:none;border:none;padding:0;cursor:pointer;color:var(--lime-soft);font-weight:600" class="mono" aria-expanded="false">
+                      <span id="map-queue-arrow" style="display:inline-block;transition:transform .18s ease">▶</span>
+                      <span>MULTI-MAP QUEUE (<span id="map-queue-count">0</span>)</span>
+                    </button>
                     <div style="display:flex;align-items:center;gap:10px">
                       <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;font-size:11px;color:var(--muted)">
                         <input id="chk-map-loop" type="checkbox" checked /> Loop 1→2→3
                       </label>
+                      <button id="btn-reset-used" type="button" class="btn btn-soft btn-sm" style="padding:2px 7px;font-size:10px" title="Reset all used counts to 0 (likes kept)">Reset Used</button>
                       <button id="btn-clear-maps" type="button" class="btn btn-soft btn-sm" style="padding:2px 7px;font-size:10px">Clear</button>
                     </div>
                   </div>
-                  <div id="map-queue-list" style="display:flex;flex-direction:column;gap:5px;font-size:11px;color:var(--muted)">Single map mode (Add maps for serial 1→2→3 play)</div>
+                  <div id="map-queue-list" style="display:none;flex-direction:column;gap:5px;margin-top:8px;font-size:11px;color:var(--muted)">Single map mode (Add maps for serial 1→2→3 play)</div>
                 </div>
                 <div class="map-live"><i data-lucide="radio"></i><span>Abhi chal raha map: <b id="running-map-code">—</b></span></div>
                 <div class="map-live"><i data-lucide="users"></i><span>Map round: <b id="map-account-progress">0 / 0 done · 0 remaining</b></span><span style="margin-left:auto">Likes/min: <b id="likes-per-minute">0</b></span></div>
@@ -1902,6 +1906,14 @@
               <i data-lucide="search"></i>
               <input id="id-search" type="text" placeholder="Search UID / ingame UID / name..." class="field mono" />
             </div>
+          </div>
+          <div class="toolbar" style="margin-top:8px">
+            <label for="file-proxies" class="btn btn-soft btn-sm" style="cursor:pointer;margin:0">
+              <i data-lucide="globe"></i>Import Proxies (.txt)
+              <input id="file-proxies" type="file" accept=".txt,text/plain" style="display:none" />
+            </label>
+            <button id="btn-sort-proxies" type="button" class="btn btn-cyan btn-sm"><i data-lucide="zap"></i>Clean &amp; Keep Working Proxies</button>
+            <span class="mono" style="margin-left:auto;font-size:11px;color:var(--muted)">Proxies: <b id="proxy-count" style="color:var(--lime-soft)">0</b> · Working: <b id="proxy-working" style="color:#9be86a">0</b> · Dead: <b id="proxy-dead" style="color:#f87171">0</b></span>
           </div>
 
           <div id="fleet-grid" class="fleet-grid" aria-live="polite"></div>
@@ -2406,32 +2418,16 @@
           offSub.textContent = 'Band / disconnected';
         }
       }
+      const pxCnt = $('proxy-count');
+      if (pxCnt && sr.proxy_count !== undefined) pxCnt.textContent = sr.proxy_count;
+      if (sr.proxy_stats) {
+        if ($('proxy-working')) $('proxy-working').textContent = sr.proxy_stats.working ?? 0;
+        if ($('proxy-dead')) $('proxy-dead').textContent = sr.proxy_stats.dead ?? 0;
+      }
       if (sr.map_account_counts && typeof sr.map_account_counts === 'object') {
         mapAccountCounts = sr.map_account_counts;
         if (typeof window.sortMapQueueByCounts === 'function' && !sr.running) window.sortMapQueueByCounts();
         if (typeof window.renderMapQueue === 'function') window.renderMapQueue();
-      }
-      if (!window._serverMapHydrated) {
-        window._serverMapHydrated = true;
-        try {
-          const hasLocalQueue = !!(localStorage.getItem('craftland_map_queue') && JSON.parse(localStorage.getItem('craftland_map_queue') || '[]').length);
-          const hasLocalCode = !!localStorage.getItem('craftland_map_code');
-          const hasLocalLoop = localStorage.getItem('craftland_map_loop') !== null;
-          if (!hasLocalQueue && Array.isArray(sr.map_queue) && sr.map_queue.length && typeof window.setMapQueueFromServer === 'function') {
-            window.setMapQueueFromServer(sr.map_queue);
-          } else if (hasLocalQueue && (!Array.isArray(sr.map_queue) || !sr.map_queue.length) && typeof window.syncLiveMapQueue === 'function') {
-            window.syncLiveMapQueue();
-          }
-          if (!hasLocalCode && sr.map_code && $('input-map-code')) {
-            const mc = String(sr.map_code).trim();
-            $('input-map-code').value = mc.startsWith('#') ? mc : '#' + mc;
-            localStorage.setItem('craftland_map_code', $('input-map-code').value);
-          }
-          if (!hasLocalLoop && typeof sr.map_loop === 'boolean' && $('chk-map-loop')) {
-            $('chk-map-loop').checked = sr.map_loop;
-            localStorage.setItem('craftland_map_loop', sr.map_loop ? '1' : '0');
-          }
-        } catch (e) {}
       }
       lastMapUsedCount = Number(sr.map_accounts_done || 0);
       const cnt = sr.id_counts || {};
@@ -2809,6 +2805,23 @@
         return out;
       }
 
+      $('file-proxies')?.addEventListener('change', async e => {
+        const f = e.target.files?.[0];
+        e.target.value = '';
+        if (!f) return;
+        const text = await f.text();
+        const r = await apiFetch('/api/proxies/upload', { method: 'POST', body: JSON.stringify({ text }) });
+        const d = await r.json().catch(() => ({}));
+        if (d.ok && d.total !== undefined && $('proxy-count')) $('proxy-count').textContent = d.total;
+        showToast(d.message || (d.ok ? 'Proxies imported' : 'Proxy import failed'), d.ok ? 'ok' : 'err');
+      });
+
+      $('btn-sort-proxies')?.addEventListener('click', async () => {
+        const r = await apiFetch('/api/proxies/sort', { method: 'POST', body: '{}' });
+        const d = await r.json().catch(() => ({}));
+        showToast(d.message || 'Proxy clean started', d.ok ? 'ok' : 'err');
+      });
+
       $('file-accounts').addEventListener('change', async e => {
         const files = Array.from(e.target.files || []);
         e.target.value = '';
@@ -2918,22 +2931,11 @@
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            map_code: $('input-map-code') ? $('input-map-code').value.trim() : '',
             map_codes: mapQueue,
             map_loop: !!($('chk-map-loop') && $('chk-map-loop').checked)
           })
         }).then(() => poll()).catch(() => {});
       }
-      window.syncLiveMapQueue = syncLiveMapQueue;
-      window.setMapQueueFromServer = function(serverQueue) {
-        if (!Array.isArray(serverQueue)) return;
-        mapQueue = serverQueue.map(c => {
-          const s = String(c || '').trim();
-          return s ? (s.startsWith('#') ? s : '#' + s) : '';
-        }).filter(Boolean);
-        try { localStorage.setItem('craftland_map_queue', JSON.stringify(mapQueue)); } catch (e) {}
-        renderMapQueue();
-      };
 
       function saveMapQueue() {
         try {
@@ -2988,8 +2990,24 @@
       if ($('input-map-code')) $('input-map-code').addEventListener('keydown', e => {
         if (e.key === 'Enter') { e.preventDefault(); addMapsFromInput(); }
       });
+      if ($('btn-reset-used')) $('btn-reset-used').addEventListener('click', async () => {
+        const r = await apiFetch('/api/reset-used', { method: 'POST', body: '{}' });
+        const d = await r.json().catch(() => ({}));
+        showToast(d.message || 'Used counts reset to 0', d.ok ? 'ok' : 'err');
+        if (d.ok) { mapAccountCounts = {}; renderMapQueue(); }
+      });
       if ($('btn-clear-maps')) $('btn-clear-maps').addEventListener('click', () => {
         mapQueue = []; saveMapQueue(); renderMapQueue();
+      });
+      if ($('btn-toggle-map-queue')) $('btn-toggle-map-queue').addEventListener('click', () => {
+        const listEl = $('map-queue-list');
+        const arrowEl = $('map-queue-arrow');
+        const btnEl = $('btn-toggle-map-queue');
+        if (!listEl) return;
+        const isOpen = listEl.style.display !== 'none';
+        listEl.style.display = isOpen ? 'none' : 'flex';
+        if (arrowEl) arrowEl.style.transform = isOpen ? 'rotate(0deg)' : 'rotate(90deg)';
+        if (btnEl) btnEl.setAttribute('aria-expanded', isOpen ? 'false' : 'true');
       });
       if ($('chk-map-loop')) $('chk-map-loop').addEventListener('change', saveMapQueue);
       if ($('map-queue-list')) $('map-queue-list').addEventListener('click', e => {
@@ -3078,9 +3096,6 @@
       } catch (e) {}
       $('input-map-code').addEventListener('input', () => {
         try { localStorage.setItem('craftland_map_code', $('input-map-code').value.trim()); } catch (e) {}
-      });
-      $('input-map-code').addEventListener('change', () => {
-        syncLiveMapQueue();
       });
 
       $('btn-launch').addEventListener('click', launchMatch);

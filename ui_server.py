@@ -27,13 +27,27 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.environ.get("CRAFTLAND_DATA_DIR", BASE_DIR)
 os.makedirs(DATA_DIR, exist_ok=True)
-SUPABASE_SERVICE_ROLE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
-# Railway-2 shares the existing Supabase project but uses its own table.
-SUPABASE_URL = "https://qsyrmqdyqdjunvirmgaw.supabase.co" if SUPABASE_SERVICE_ROLE_KEY else ""
-SUPABASE_TABLE = os.environ.get("SUPABASE_ACCOUNTS_TABLE", "").strip() or "craftland_accounts_railway2"
+SUPABASE_URL = os.environ.get("SUPABASE_URL", "").rstrip("/")
+SUPABASE_SERVICE_ROLE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")
+SUPABASE_TABLE = os.environ.get("SUPABASE_ACCOUNTS_TABLE", "craftland_accounts")
 if bool(SUPABASE_URL) != bool(SUPABASE_SERVICE_ROLE_KEY):
     raise RuntimeError("Set both SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY, or leave both unset.")
 SUPABASE_ENABLED = bool(SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY)
+FIREBASE_SERVICE_ACCOUNT = os.environ.get("FIREBASE_SERVICE_ACCOUNT_JSON", "")
+FIREBASE_COLLECTION = os.environ.get("FIREBASE_ACCOUNTS_COLLECTION", "craftland_accounts")
+FIREBASE_ENABLED = bool(FIREBASE_SERVICE_ACCOUNT)
+if FIREBASE_ENABLED and SUPABASE_ENABLED:
+    raise RuntimeError("Configure either Firebase or Supabase account storage, not both.")
+FIRESTORE_CLIENT = None
+if FIREBASE_ENABLED:
+    try:
+        import firebase_admin
+        from firebase_admin import credentials, firestore
+        _firebase_options = json.loads(FIREBASE_SERVICE_ACCOUNT)
+        _firebase_app = firebase_admin.initialize_app(credentials.Certificate(_firebase_options))
+        FIRESTORE_CLIENT = firestore.client(_firebase_app)
+    except Exception as exc:
+        raise RuntimeError(f"Firebase configuration failed: {str(exc)[:240]}") from exc
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
@@ -49,10 +63,11 @@ except Exception:
 
 AUTH_USER = os.environ.get("CRAFTLAND_USER", "admin")
 _ON_RAILWAY = bool(os.environ.get("RAILWAY_ENVIRONMENT") or os.environ.get("RAILWAY_PROJECT_ID"))
+_PUBLIC_DEPLOYMENT = os.environ.get("CRAFTLAND_PUBLIC", "0") == "1"
 AUTH_PASS = os.environ.get("CRAFTLAND_PASS", "")
 if not AUTH_PASS:
-    if _ON_RAILWAY:
-        raise RuntimeError("Set CRAFTLAND_PASS in Railway Variables before starting the public service.")
+    if _ON_RAILWAY or _PUBLIC_DEPLOYMENT:
+        raise RuntimeError("Set CRAFTLAND_PASS before starting a public service.")
     AUTH_PASS = "craftland123"
 ACTIVE_TOKENS: set[str] = set()
 SYNC_BUILD_ID = "join-status-sync-2027-01-02-a"
@@ -232,6 +247,47 @@ def _delete_supabase_accounts(uids=None, all_rows=False):
         _supabase_request("DELETE", query, headers={"Prefer": "return=minimal"})
 
 
+def _load_firebase_accounts():
+    if not FIREBASE_ENABLED or FIRESTORE_CLIENT is None:
+        return []
+    return [doc.to_dict() for doc in FIRESTORE_CLIENT.collection(FIREBASE_COLLECTION).stream()
+            if isinstance(doc.to_dict(), dict)]
+
+
+def _upsert_firebase_accounts(accounts):
+    if not FIREBASE_ENABLED or not accounts:
+        return
+    for start in range(0, len(accounts), 400):
+        batch = FIRESTORE_CLIENT.batch()
+        for account in accounts[start:start + 400]:
+            uid = str(account["uid"])
+            if not uid or "/" in uid:
+                raise RuntimeError("Firebase account UID cannot be empty or contain '/'.")
+            ref = FIRESTORE_CLIENT.collection(FIREBASE_COLLECTION).document(uid)
+            batch.set(ref, account, merge=True)
+        batch.commit()
+
+
+def _delete_firebase_accounts(uids=None, all_rows=False):
+    if not FIREBASE_ENABLED or FIRESTORE_CLIENT is None:
+        return
+    collection = FIRESTORE_CLIENT.collection(FIREBASE_COLLECTION)
+    refs = (doc.reference for doc in collection.stream()) if all_rows else (
+        collection.document(str(uid)) for uid in dict.fromkeys(str(x) for x in (uids or []) if x)
+    )
+    batch = FIRESTORE_CLIENT.batch()
+    count = 0
+    for ref in refs:
+        batch.delete(ref)
+        count += 1
+        if count == 400:
+            batch.commit()
+            batch = FIRESTORE_CLIENT.batch()
+            count = 0
+    if count:
+        batch.commit()
+
+
 def normalize_account_entries(body):
     """Bulk upload ke saare common JSON shapes ko entries list me badle:
     [..] array, {accounts/data/users/...:[..]} wrapper, {uid:password} map,
@@ -321,7 +377,6 @@ class LauncherController:
         self.map_queue = []
         self.map_index = 0
         self.map_loop = True
-        self._load_map_config()
         self.map_account_counts = self._load_map_account_counts()
         self.map_used_uids = self._load_map_used_uids()
         self._last_map_counts_save = 0.0
@@ -378,40 +433,6 @@ class LauncherController:
         except Exception:
             pass
         return set()
-
-    def _load_map_config(self):
-        path = os.path.join(DATA_DIR, "map_config.json")
-        try:
-            with open(path, encoding="utf-8") as f:
-                data = json.load(f)
-            if isinstance(data, dict):
-                code = str(data.get("map_code") or "").strip()
-                if code:
-                    self.map_code = code if code.startswith("#") else "#" + code
-                raw_q = data.get("map_queue")
-                if isinstance(raw_q, list):
-                    cleaned = []
-                    for item in raw_q:
-                        c = str(item or "").strip().lstrip("#").strip()
-                        if c and c not in cleaned:
-                            cleaned.append(c)
-                    self.map_queue = cleaned
-                if "map_loop" in data:
-                    self.map_loop = bool(data.get("map_loop"))
-        except (OSError, ValueError, TypeError):
-            pass
-
-    def _save_map_config(self):
-        path = os.path.join(DATA_DIR, "map_config.json")
-        try:
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump({
-                    "map_code": self.map_code,
-                    "map_queue": list(self.map_queue),
-                    "map_loop": bool(self.map_loop),
-                }, f, indent=2)
-        except OSError:
-            pass
 
     def _load_map_account_counts(self):
         path = os.path.join(DATA_DIR, "map_account_counts.json")
@@ -503,7 +524,10 @@ class LauncherController:
 
     def _load_default_accounts(self):
         try:
-            if SUPABASE_ENABLED:
+            if FIREBASE_ENABLED:
+                loaded = _load_firebase_accounts()
+                self.push_log(f"[+] Firebase Firestore account store connected · loaded {len(loaded)} accounts")
+            elif SUPABASE_ENABLED:
                 try:
                     loaded = _load_supabase_accounts()
                     self.push_log(f"[+] Supabase account store connected · loaded {len(loaded)} accounts")
@@ -640,6 +664,7 @@ class LauncherController:
             except Exception:
                 pass
             try:
+                _delete_firebase_accounts([_uid])
                 _delete_supabase_accounts([_uid])
             except Exception as exc:
                 self.push_log(f"[-] Supabase delete sync failed: {str(exc)[:160]}")
@@ -670,6 +695,7 @@ class LauncherController:
             except Exception:
                 pass
             try:
+                _delete_firebase_accounts([a["uid"] for a in removed])
                 _delete_supabase_accounts([a["uid"] for a in removed])
             except Exception as exc:
                 self.push_log(f"[-] Supabase banned purge sync failed: {str(exc)[:160]}")
@@ -766,6 +792,7 @@ class LauncherController:
         # Keep Supabase as the primary store. On a table-privilege denial,
         # switch to the persistent local file store so upload chunks can finish.
         try:
+            _upsert_firebase_accounts(added_rows)
             _upsert_supabase_accounts(added_rows)
         except RuntimeError as exc:
             if not _fallback_from_supabase_permission_error(exc):
@@ -1177,6 +1204,7 @@ class LauncherController:
             except Exception:
                 pass
         try:
+            _delete_firebase_accounts(all_rows=True)
             _delete_supabase_accounts(all_rows=True)
         except Exception as exc:
             self.push_log(f"[-] Supabase delete-all sync failed: {str(exc)[:160]}")
@@ -1366,6 +1394,8 @@ class LauncherController:
                 "retry_avg": round(sum(self._uid_retry_counts.values()) / len(self._uid_retry_counts), 1) if self._uid_retry_counts else 0,
                 "retry_max": max(self._uid_retry_counts.values()) if self._uid_retry_counts else 0,
                 "retry_limit": 9,
+                "proxy_count": len(game_protocol._load_proxy_pool()),
+                "proxy_stats": game_protocol.proxy_stats(),
                 "blacklist_scan": dict(self.blacklist_scan),
                 "id_counts": counts,
                 "last_error": self.last_error,
@@ -1394,10 +1424,6 @@ class LauncherController:
 
     def update_map_queue(self, cfg: dict):
         with self.lock:
-            if "map_code" in cfg:
-                mc = str(cfg.get("map_code") or "").strip()
-                if mc:
-                    self.map_code = mc if mc.startswith("#") else "#" + mc
             raw = cfg.get("map_codes")
             if isinstance(raw, list):
                 cleaned = []
@@ -1423,10 +1449,9 @@ class LauncherController:
                     self.map_index = self.map_queue.index(cur) + 1
             idx = self.map_index
             running = self.running
-            self._save_map_config()
         if running and total > 1:
             self.push_log(f"[MAP QUEUE] Live updated: {total} map(s) (currently at {idx}/{total})")
-        return True, {"map_code": self.map_code, "map_queue": list(self.map_queue), "map_index": idx, "map_total": total, "map_loop": self.map_loop}
+        return True, {"map_queue": list(self.map_queue), "map_index": idx, "map_total": total, "map_loop": self.map_loop}
 
     def start(self, cfg: dict):
         with self.lock:
@@ -1447,6 +1472,8 @@ class LauncherController:
                         account["status"] = "available"
                 self.accounts_rev += 1
             map_codes = self._parse_map_codes(cfg)
+            if len(map_codes) > 1:
+                map_codes.sort(key=lambda c: self.map_account_counts.get(str(c).lstrip("#").strip().upper(), 0))
             map_loop = bool(cfg.get("map_loop", True))
             rejoin_delay = float(cfg.get("rejoin_delay", 3.0) or 3.0)
             raw_cap = cfg.get("max_matches")
@@ -1480,8 +1507,7 @@ class LauncherController:
             self.map_index = 1 if len(map_codes) > 1 else 0
             self.map_loop = map_loop
             self._stop_requested = False
-            self.map_code = map_codes[0] if str(map_codes[0]).startswith("#") else "#" + str(map_codes[0])
-            self._save_map_config()
+            self.map_code = map_codes[0]
             self.rejoin_delay = max(0.5, rejoin_delay)
             self.max_matches = max(1, max_matches)
             self.lifetime = max(10.0, lifetime)
@@ -1592,66 +1618,43 @@ class LauncherController:
                 if map_tot > 1 or (old_accs and not did_reset):
                     self.push_log(f"[MAP {map_pos}/{map_tot}] Starting #{code_item} · fresh={len(run_list)} · used={0 if did_reset else len(old_accs)} · {int(self.lifetime)}s")
 
-                # 3 batch waves per map: each wave tries 3x, then all off accounts
-                # become available together for the next wave (total 9 tries).
-                current_list = list(run_list)
-                for pass_no in range(1, 4):
-                    if not current_list or self._stop_requested or self.state.stop.is_set():
-                        break
-                    if pass_no > 1:
-                        with self.lock:
-                            for acc in current_list:
-                                a_obj = self.uid_index.get(str(acc["uid"]))
-                                if a_obj and a_obj.get("status") == "off":
-                                    a_obj["status"] = "available"
-                            self.accounts_rev += 1
-                        self.push_log(f"[MAP {map_pos}/{map_tot}] Wave {pass_no}/3: {len(current_list)} off IDs ekshathe available kore try hocche")
+                # Single parallel pass: failing accounts stay available and retry up to 9x
+                # immediately without waiting for in-match accounts to finish; only marked off at 9.
+                work_q = asyncio.Queue()
+                for i, acc in enumerate(run_list, 1):
+                    work_q.put_nowait((i, acc))
 
-                    work_q = asyncio.Queue()
-                    for i, acc in enumerate(current_list, 1):
-                        work_q.put_nowait((i, acc))
+                _w = _env_int("CRAFTLAND_WORKERS", 2500)
+                worker_count = len(run_list) if _w <= 0 else min(len(run_list), _w)
 
-                    _w = _env_int("CRAFTLAND_WORKERS", 2500)
-                    worker_count = len(current_list) if _w <= 0 else min(len(current_list), _w)
+                async def map_worker(total_len=len(run_list)):
+                    while not self._stop_requested and not self.state.stop.is_set():
+                        try:
+                            idx, acc = work_q.get_nowait()
+                        except asyncio.QueueEmpty:
+                            break
+                        try:
+                            await bulk_app.run_account(
+                                idx=idx,
+                                total=total_len,
+                                uid=acc["uid"],
+                                pwd=acc["password"],
+                                raw_match_start=raw,
+                                rejoin_delay=self.rejoin_delay,
+                                state=self.state,
+                                lifetime=self.lifetime,
+                                map_code=code_item,
+                                max_iterations=iters,
+                                status_callback=_set_account_status,
+                                round_callback=_on_round_done,
+                            )
+                        finally:
+                            work_q.task_done()
 
-                    async def map_worker(total_len=len(current_list)):
-                        while not self._stop_requested and not self.state.stop.is_set():
-                            try:
-                                idx, acc = work_q.get_nowait()
-                            except asyncio.QueueEmpty:
-                                break
-                            try:
-                                await bulk_app.run_account(
-                                    idx=idx,
-                                    total=total_len,
-                                    uid=acc["uid"],
-                                    pwd=acc["password"],
-                                    raw_match_start=raw,
-                                    rejoin_delay=self.rejoin_delay,
-                                    state=self.state,
-                                    lifetime=self.lifetime,
-                                    map_code=code_item,
-                                    max_iterations=iters,
-                                    status_callback=_set_account_status,
-                                    round_callback=_on_round_done,
-                                )
-                            finally:
-                                work_q.task_done()
-
-                    tasks = [asyncio.create_task(map_worker()) for _ in range(worker_count)]
-                    with self.lock:
-                        self.task = asyncio.gather(*tasks, return_exceptions=True)
-                    await self.task
-
-                    if self._stop_requested or self.state.stop.is_set():
-                        break
-                    with self.lock:
-                        used_now = set(self.map_used_uids.get(norm_code, set()))
-                        dead_now = set(self.state.dead_uids)
-                        current_list = [
-                            a for a in run_list
-                            if str(a["uid"]) not in used_now and str(a["uid"]) not in dead_now
-                        ]
+                tasks = [asyncio.create_task(map_worker()) for _ in range(worker_count)]
+                with self.lock:
+                    self.task = asyncio.gather(*tasks, return_exceptions=True)
+                await self.task
                 with self.lock:
                     used_now = self.map_used_uids.get(norm_code, set())
                     if not self._stop_requested and len(used_now & active_uids) >= len(accounts_copy):
@@ -1892,7 +1895,6 @@ class UIHandler(BaseHTTPRequestHandler):
                             "map_accounts_done", "map_accounts_total",
                             "map_accounts_remaining", "likes_ok", "likes_session", "likes_fail",
                             "likes_per_min", "join_ok", "join_fail", "ok_per_sec", "fail_per_sec",
-                            "retry_avg", "retry_max", "retry_limit",
                             "blacklist_scan", "last_error"
                         )
                     }, sort_keys=True, separators=(",", ":"))
@@ -2036,6 +2038,62 @@ class UIHandler(BaseHTTPRequestHandler):
         elif parsed.path == "/api/purge-banned":
             cnt = CONTROLLER.purge_banned_accounts()
             self._send_json(200, {"ok": True, "message": f"Banned purge: {cnt} IDs hata diye (pool + file dono se)", "count": cnt})
+        elif parsed.path == "/api/reset-used":
+            with CONTROLLER.lock:
+                CONTROLLER.map_used_uids = {}
+                CONTROLLER.map_account_counts = {}
+                CONTROLLER.map_accounts_done = 0
+                CONTROLLER.map_stats = {}
+                CONTROLLER._uid_retry_counts = {}
+            CONTROLLER._save_map_used_uids(force=True)
+            CONTROLLER._save_map_account_counts()
+            CONTROLLER.push_log("[i] Reset Used: all map used counts reset to 0 (likes kept)")
+            self._send_json(200, {"ok": True, "message": "All used counts reset to 0 (likes kept)"})
+        elif parsed.path == "/api/proxies/upload":
+            raw_text = str(body.get("text") or "")
+            new_items = [ln.strip() for ln in raw_text.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+            px_path = os.path.join(BASE_DIR, "proxies.txt")
+            existing = []
+            if os.path.exists(px_path):
+                with open(px_path, encoding="utf-8", errors="ignore") as f:
+                    existing = [ln.strip() for ln in f if ln.strip() and not ln.strip().startswith("#")]
+            seen = set(existing)
+            merged = list(existing)
+            added = 0
+            skipped = 0
+            for item in new_items:
+                if item in seen:
+                    skipped += 1
+                else:
+                    seen.add(item)
+                    merged.append(item)
+                    added += 1
+            tmp = px_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write("\n".join(merged) + ("\n" if merged else ""))
+            os.replace(tmp, px_path)
+            game_protocol.reload_proxy_pool()
+            CONTROLLER.push_log(f"[+] Proxies imported: +{added} new · {skipped} duplicates skipped · total {len(merged)}")
+            self._send_json(200, {"ok": True, "added": added, "skipped": skipped, "total": len(merged), "message": f"Added {added} proxies ({skipped} duplicates skipped, total {len(merged)})"})
+        elif parsed.path == "/api/proxies/sort":
+            def _run_proxy_sort():
+                import subprocess
+                CONTROLLER.push_log("[i] Proxy test & clean started (keeping working proxies only)...")
+                try:
+                    proc = subprocess.run(
+                        [sys.executable, os.path.join(BASE_DIR, "sort_proxies.py"), "--workers", "150", "--timeout", "5"],
+                        cwd=BASE_DIR, capture_output=True, text=True, timeout=600
+                    )
+                    for ln in (proc.stdout or "").splitlines():
+                        if ln.strip():
+                            CONTROLLER.push_log(ln)
+                    if proc.stderr:
+                        CONTROLLER.push_log("[-] Proxy sort stderr: " + proc.stderr.strip()[:200])
+                    game_protocol.reload_proxy_pool()
+                except Exception as exc:
+                    CONTROLLER.push_log(f"[-] Proxy sort failed: {exc}")
+            threading.Thread(target=_run_proxy_sort, daemon=True).start()
+            self._send_json(200, {"ok": True, "message": "Proxy test & clean started in background — check console logs"})
         elif parsed.path == "/api/delete-all":
             if CONTROLLER.running:
                 CONTROLLER.stop()
@@ -2078,7 +2136,7 @@ def main():
     server = ReusableThreadingHTTPServer((args.host, args.port), UIHandler)
     local_ip = get_local_ip()
     print(f"[+] Environment: {env} | uvloop: {'ON' if HAS_UVLOOP else 'OFF'}")
-    print(f"[+] Login enabled for user: {AUTH_USER}")
+    print(f"[+] Login username: {AUTH_USER}")
     print(f"[+] Local URL:   http://127.0.0.1:{args.port}")
     if args.host == "0.0.0.0":
         print(f"[+] Network URL: http://{local_ip}:{args.port}")

@@ -56,20 +56,51 @@ VERBOSE_LOG = os.environ.get("CRAFTLAND_VERBOSE", "0") == "1"
 # ═══════════════════════════════════════════════════════════════════════
 
 class _LoginSlot:
-    """Semaphore-like login gate. n<=0 = no limit (all accounts parallel)."""
+    """Adaptive login gate: ramps up on success, backs off on errors/429."""
 
-    def __init__(self, n):
-        self._sem = asyncio.Semaphore(n) if n > 0 else None
+    def __init__(self, n, min_limit=10, max_limit=200):
+        self.fixed_unlimited = n <= 0
+        self.min_limit = min_limit
+        self.max_limit = max(max_limit, n if n > 0 else max_limit)
+        self.limit = n if n > 0 else 0
+        self.active = 0
+        self._ok_streak = 0
+        self._last_backoff = 0.0
+        self._cond = asyncio.Condition()
 
     async def __aenter__(self):
-        if self._sem is not None:
-            await self._sem.acquire()
+        if self.fixed_unlimited:
+            return self
+        async with self._cond:
+            await self._cond.wait_for(lambda: self.active < self.limit)
+            self.active += 1
         return self
 
     async def __aexit__(self, *exc):
-        if self._sem is not None:
-            self._sem.release()
+        if self.fixed_unlimited:
+            return False
+        async with self._cond:
+            if self.active > 0:
+                self.active -= 1
+            self._cond.notify(1)
         return False
+
+    def on_success(self):
+        if self.fixed_unlimited:
+            return
+        self._ok_streak += 1
+        if self._ok_streak >= 5 and self.limit < self.max_limit:
+            self._ok_streak = 0
+            self.limit = min(self.max_limit, self.limit + 5)
+
+    def on_error(self):
+        if self.fixed_unlimited:
+            return
+        self._ok_streak = 0
+        now = time.monotonic()
+        if now - self._last_backoff >= 1.0 and self.limit > self.min_limit:
+            self._last_backoff = now
+            self.limit = max(self.min_limit, int(self.limit * 0.8))
 
 
 class GlobalState:
@@ -88,12 +119,13 @@ class GlobalState:
         # karne par mass "login failed" aata tha, isse queue smooth chalti hai.
         # Default: every account logs in at once (full parallel). Set
         # CRAFTLAND_PARALLEL_LOGINS=5 to bring back the old antiban throttle.
-        # POWERFULL: default 0 = unlimited (saare accounts ek saath login).
+        # Default supports higher parallel throughput; lower this only when
+        # the remote service starts throttling logins.
         # Throttle karna ho to CRAFTLAND_PARALLEL_LOGINS=50 set karo.
         try:
-            _pl = int(os.environ.get("CRAFTLAND_PARALLEL_LOGINS", "40"))
+            _pl = int(os.environ.get("CRAFTLAND_PARALLEL_LOGINS", "100"))
         except ValueError:
-            _pl = 40
+            _pl = 100
         self.login_sem = _LoginSlot(_pl)
         # 2x MajorLogin failed par controller is ID ko delete mark karta
         # hai — run_account loop is set me UID dekh ke ruk jata hai.
@@ -253,9 +285,9 @@ def phase1_build_match_start(map_code: str) -> bytes:
 # ═══════════════════════════════════════════════════════════════════════
 
 try:
-    _LOGIN_WORKERS = max(16, int(os.environ.get("CRAFTLAND_LOGIN_WORKERS", "50")))
+    _LOGIN_WORKERS = max(16, int(os.environ.get("CRAFTLAND_LOGIN_WORKERS", "150")))
 except ValueError:
-    _LOGIN_WORKERS = 50
+    _LOGIN_WORKERS = 150
 _LOGIN_EXECUTOR = ThreadPoolExecutor(max_workers=_LOGIN_WORKERS, thread_name_prefix="login")
 
 
@@ -939,10 +971,20 @@ def _pick_like_proxies(n=3):
     return out
 
 
-def _send_workshop_like_blocking(jwt, code, client_base=None):
-    from protocol import send_workshop_like
+def _send_workshop_like_blocking(jwt, code, client_base=None, uid=None):
+    from protocol import send_workshop_like, proxy_for
     with _LIKE_GATE:
-        candidates = _pick_like_proxies(3)
+        candidates = []
+        if uid:
+            try:
+                p_own = proxy_for(uid)
+                if p_own:
+                    candidates.append(p_own)
+            except Exception:
+                pass
+        for p in _pick_like_proxies(3):
+            if p not in candidates:
+                candidates.append(p)
         if not candidates:
             candidates = [None]
         else:
@@ -986,7 +1028,7 @@ async def _auto_workshop_like(tag, uid, match, map_code="", pwd=None):
     for attempt in (1, 2, 3):
         try:
             await loop.run_in_executor(
-                _LIKE_EXECUTOR, _send_workshop_like_blocking, jwt, code, client_base)
+                _LIKE_EXECUTOR, _send_workshop_like_blocking, jwt, code, client_base, uid)
             LIKE_STATS["ok"] += 1
             _save_like_stats()
             ok(f"{tag} ♥♥♥ LIKE DIYA ♥♥♥ workshop like diya · map={code} · total likes={LIKE_STATS['ok']}")
@@ -1073,6 +1115,7 @@ async def run_account(*, idx: int, total: int, uid: str, pwd: str,
                 match = await phase2_send_and_wait(uid, pwd, raw_match_start,
                                                    region)
             if not match:
+                state.login_sem.on_error()
                 fail_streak += 1
                 set_account_status(f"retry:{fail_streak + join_fails}")
                 _bd = min(5.0 * (2 ** min(fail_streak - 1, 3)), 60.0)
@@ -1081,12 +1124,13 @@ async def run_account(*, idx: int, total: int, uid: str, pwd: str,
                 if uid in state.dead_uids:
                     info(f"{tag} deleted (MajorLogin failed) — bot band")
                     break
-                if max_iterations > 0 and fail_streak >= 3:
+                if max_iterations > 0 and fail_streak >= 9:
                     set_account_status("off")
                     warn(f"{tag} map round skip ({fail_streak}x phase ② fail)")
                     break
                 await sleep_with_stop(_bd, state.stop)
                 continue
+            state.login_sem.on_success()
             fail_streak = 0
 
             # User jitna Match Time set karega bot utne second game me
@@ -1103,7 +1147,7 @@ async def run_account(*, idx: int, total: int, uid: str, pwd: str,
                 await state.release_attempt()
                 await session.stop_now()
                 session = None
-                if max_iterations > 0 and join_fails >= 3:
+                if max_iterations > 0 and join_fails >= 9:
                     set_account_status("off")
                     warn(f"{tag} map round skip ({join_fails}x join fail)")
                     break

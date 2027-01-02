@@ -20,6 +20,7 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_PROXIES_PATH = os.path.join(BASE_DIR, "proxies.txt")
+DEFAULT_WORKING_PATH = os.path.join(BASE_DIR, "working_proxies.txt")
 TEST_URL = "https://100067.connect.garena.com/oauth/guest/token/grant"
 DEAD_HEADER = "# --- DEAD / FAILED PROXIES (moved to bottom) ---"
 
@@ -58,70 +59,120 @@ def test_one(proxy: str, url: str, timeout: float):
         return proxy, False, dt, type(exc).__name__
 
 
-def save_proxies_atomic(path: str, alive_sorted, dead_serial, untested_rest):
-    """Write working proxies first, then untested (if --limit), then dead at bottom."""
+def save_proxies_atomic(path: str, alive_sorted, untested_rest=()):
+    """Write only working proxies (and any untested tail if --limit was used)."""
     lines = list(alive_sorted) + list(untested_rest)
-    if dead_serial:
-        lines.append(DEAD_HEADER)
-        lines.extend(dead_serial)
     tmp_path = path + ".tmp"
     with open(tmp_path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + ("\n" if lines else ""))
     os.replace(tmp_path, path)
 
 
+def merge_proxies(existing, new_items):
+    """Merge new_items into existing, skipping duplicates. Returns (merged, added, skipped)."""
+    seen = set(existing)
+    merged = list(existing)
+    added = 0
+    skipped = 0
+    for item in new_items:
+        if item in seen:
+            skipped += 1
+        else:
+            seen.add(item)
+            merged.append(item)
+            added += 1
+    return merged, added, skipped
+
+
 def main():
     parser = argparse.ArgumentParser(description="Sort proxies.txt: working on top, dead at bottom")
     parser.add_argument("--file", default=DEFAULT_PROXIES_PATH, help="Path to proxies.txt")
+    parser.add_argument("--out", default=DEFAULT_WORKING_PATH, help="Separate output file for working proxies only")
+    parser.add_argument("--add", default="", help="Optional file of new proxies to import (skips duplicates)")
     parser.add_argument("--url", default=TEST_URL, help="Target URL to probe")
     parser.add_argument("--workers", type=int, default=120, help="Parallel worker threads (default: 120)")
     parser.add_argument("--timeout", type=float, default=5.0, help="Per-proxy timeout in seconds (default: 5.0)")
     parser.add_argument("--limit", type=int, default=0, help="Test only first N proxies (0 = all)")
     args = parser.parse_args()
 
-    if not os.path.exists(args.file):
-        print(f"[-] File not found: {args.file}")
-        return 1
+    all_proxies = load_proxies(args.file) if os.path.exists(args.file) else []
+    if args.add:
+        if not os.path.exists(args.add):
+            print(f"[-] Add file not found: {args.add}")
+            return 1
+        new_items = load_proxies(args.add)
+        all_proxies, added_cnt, skipped_cnt = merge_proxies(all_proxies, new_items)
+        print(f"[+] Imported from {args.add}: added={added_cnt}, skipped_duplicates={skipped_cnt}, total={len(all_proxies)}")
 
-    all_proxies = load_proxies(args.file)
     if not all_proxies:
-        print("[-] No proxies found in file.")
+        print("[-] No proxies found.")
         return 1
 
-    to_test = all_proxies[:args.limit] if args.limit > 0 else all_proxies
-    untested = all_proxies[args.limit:] if args.limit > 0 else []
+    existing_working = load_proxies(args.out) if (args.out and os.path.exists(args.out)) else []
+    existing_working_set = set(existing_working)
+    if existing_working_set:
+        to_test_all = [px for px in all_proxies if px not in existing_working_set]
+        print(f"[i] Resume mode: {len(existing_working)} already in {args.out} — skipping them, {len(to_test_all)} remaining to test")
+    else:
+        to_test_all = all_proxies
+
+    to_test = to_test_all[:args.limit] if args.limit > 0 else to_test_all
+    untested = to_test_all[args.limit:] if args.limit > 0 else []
     total = len(to_test)
+    if total == 0:
+        print("[+] Nothing new to test — all proxies are already in working_proxies.txt!")
+        return 0
     print(f"[i] Testing {total} proxies (workers={args.workers}, timeout={args.timeout}s)...")
 
     alive = []
     dead_map = {}
     done = 0
     t_start = time.monotonic()
+    last_live_save = 0.0
 
-    with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
-        futures = {pool.submit(test_one, px, args.url, args.timeout): px for px in to_test}
-        for fut in as_completed(futures):
-            px, ok, dt, _detail = fut.result()
-            done += 1
-            if ok:
-                alive.append((dt, px))
-            else:
-                dead_map[px] = True
-            if done % 250 == 0 or done == total:
-                print(f"[i] Progress: {done}/{total} | working={len(alive)} | dead={len(dead_map)} | elapsed={time.monotonic() - t_start:.1f}s")
+    def _flush_working_live():
+        if not args.out:
+            return
+        alive_sorted_live = [px for _dt, px in sorted(alive, key=lambda item: item[0])]
+        merged_live, _a, _s = merge_proxies(existing_working, alive_sorted_live)
+        save_proxies_atomic(args.out, merged_live)
 
-    # Fastest working proxies first
+    try:
+        with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
+            futures = {pool.submit(test_one, px, args.url, args.timeout): px for px in to_test}
+            for fut in as_completed(futures):
+                px, ok, dt, _detail = fut.result()
+                done += 1
+                if ok:
+                    alive.append((dt, px))
+                    now = time.monotonic()
+                    if now - last_live_save >= 2.0:
+                        _flush_working_live()
+                        last_live_save = now
+                else:
+                    dead_map[px] = True
+                if done % 250 == 0 or done == total:
+                    print(f"[i] Progress: {done}/{total} | working={len(alive)} | dead={len(dead_map)} | elapsed={time.monotonic() - t_start:.1f}s")
+    except KeyboardInterrupt:
+        _flush_working_live()
+        print(f"\n[!] Cancelled! Saved {len(alive)} working proxies to {args.out}")
+        return 130
+
+    # Fastest working proxies first; merge with existing working_proxies.txt.
     alive.sort(key=lambda item: item[0])
     alive_sorted = [px for _dt, px in alive]
-    # Keep failed proxies serially in their original relative order at the bottom
-    dead_serial = [px for px in to_test if px in dead_map]
+    merged_working, _added_w, _skip_w = merge_proxies(existing_working, alive_sorted)
 
-    save_proxies_atomic(args.file, alive_sorted, dead_serial, untested)
-    print(f"[+] Done! Saved {args.file}")
-    print(f"    Working (top):    {len(alive_sorted)}")
+    save_proxies_atomic(args.file, merged_working, untested)
+    if args.out:
+        save_proxies_atomic(args.out, merged_working)
+    print(f"[+] Done! Saved {args.file} (kept working only)")
+    if args.out:
+        print(f"    Working file:     {args.out} ({len(merged_working)} proxies)")
+    print(f"    Working (kept):   {len(merged_working)}")
     if untested:
-        print(f"    Untested (mid):   {len(untested)}")
-    print(f"    Dead (bottom):    {len(dead_serial)}")
+        print(f"    Untested (kept):  {len(untested)}")
+    print(f"    Dead (removed):   {len(dead_map)}")
     if alive:
         print(f"    Fastest proxy:    {alive[0][1].split('@')[-1]} ({alive[0][0]*1000:.0f}ms)")
     return 0
